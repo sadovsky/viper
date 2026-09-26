@@ -194,10 +194,6 @@ impl Song {
     fn initial_speed(&self) -> i64 {
         (self.frames_per_row * 256.0).round() as i64
     }
-    /// The row clock in effect when row `row` starts, before its own events.
-    fn speed_before(&self, row: usize) -> i64 {
-        (0..row).filter_map(|r| self.speed_on(r)).last().unwrap_or_else(|| self.initial_speed())
-    }
     /// Exact frames for `rows` rows starting at flattened row `start`, with
     /// the row clock at `speed` and an empty fractional accumulator. Follows
     /// `driver_play`: a row's Speed event is applied before its length is
@@ -234,18 +230,60 @@ impl Song {
     pub fn frames_for_rows(&self, rows: usize) -> u32 {
         self.walk_frames(0, rows, self.initial_speed())
     }
-    /// Frames before the loop point (the intro) and frames per loop pass.
-    /// The loop pass starts at whatever row clock is in effect there.
+    /// Frames before the loop point (the intro) and frames per loop pass,
+    /// as the song settles into it (see `pass_frames`).
     pub fn intro_and_loop_frames(&self) -> (u32, u32) {
-        let rpp = self.rows_per_pattern as usize;
-        let lp = self.loop_pos.min(self.order.len()) * rpp;
-        let intro = self.frames_for_rows(lp);
-        let looped = self.walk_frames(lp, self.total_rows() - lp, self.speed_before(lp));
-        (intro, looped)
+        let (intro, _, steady) = self.pass_frames();
+        (intro, steady)
     }
+
+    /// The intro, the first loop pass and every later one, in frames.
+    ///
+    /// Simulates `driver_play` across the jump. The row clock carries its
+    /// fraction from row to row, and while processing the last row the
+    /// driver drops the fraction (`sta row_cnt` at the song loop) before
+    /// adding that row's length. The first pass enters the loop row with a
+    /// different fraction from the later ones, so it can be a frame
+    /// shorter; from the second pass on they are identical.
+    pub fn pass_frames(&self) -> (u32, u32, u32) {
+        let rows = self.total_rows();
+        if rows == 0 {
+            return (0, 0, 0);
+        }
+        let lp = self.loop_pos.min(self.order.len()) * self.rows_per_pattern as usize;
+        let mut speed = self.initial_speed();
+        let (mut cnt, mut frames, mut row) = (0i64, 0u32, 0usize);
+        let mut arrivals = Vec::with_capacity(3);
+        loop {
+            if cnt >> 8 == 0 {
+                if row == lp {
+                    arrivals.push(frames);
+                    if arrivals.len() == 3 {
+                        return (arrivals[0], arrivals[1] - arrivals[0], arrivals[2] - arrivals[1]);
+                    }
+                }
+                if let Some(v) = self.speed_on(row) {
+                    speed = v;
+                }
+                if row + 1 == rows {
+                    cnt = 0;
+                }
+                cnt += speed.max(256);
+                row = if row + 1 == rows { lp } else { row + 1 };
+            }
+            cnt -= 256;
+            frames += 1;
+        }
+    }
+    /// One play-through: the intro and the first pass of the loop.
     pub fn total_frames(&self) -> u32 {
-        let (i, l) = self.intro_and_loop_frames();
-        i + l
+        let (i, first, _) = self.pass_frames();
+        i + first
+    }
+    /// Frames to the end of `loops` passes, where the song starts over.
+    pub fn frames_for_loops(&self, loops: u32) -> u32 {
+        let (i, first, steady) = self.pass_frames();
+        i + first + steady * loops.max(1).saturating_sub(1)
     }
 }
 
@@ -279,6 +317,27 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_drops_the_row_clocks_fraction_like_the_driver() {
+        // 3.75 frames a row: sixteen rows sum to 60 frames, but the driver
+        // zeroes the fraction while processing the last row, so the song
+        // comes back to row 0 on the 60th frame — 59 after the first.
+        let s = Song {
+            title: String::new(),
+            frames_per_row: 3.75,
+            rows_per_pattern: 16,
+            patterns: vec![Pattern::new(16)],
+            order: vec![0],
+            loop_pos: 0,
+            instruments: Vec::new(),
+            samples: Vec::new(),
+        };
+        assert_eq!(s.frames_for_rows(16), 60);
+        // Every later pass enters row 0 with the last row's fraction.
+        assert_eq!(s.pass_frames(), (0, 59, 60));
+        assert_eq!(s.frames_for_loops(3), 179);
+    }
+
+    #[test]
     fn a_speed_event_sets_the_length_of_its_own_row() {
         // 16 rows at 6 frames, Speed(3.0) on row 8: 8×6 + 8×3.
         let mut pat = Pattern::new(16);
@@ -298,6 +357,7 @@ mod tests {
         // The loop pass starts at 3.0 (the tempo the intro ended on) until
         // its own row 8 sets it again.
         assert_eq!(s.intro_and_loop_frames(), (72, 48));
+        assert_eq!(s.total_frames(), 120);
     }
 
     #[test]

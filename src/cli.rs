@@ -487,8 +487,8 @@ fn verify(a: &Args) -> Result<()> {
             let vp = PathBuf::from(vp);
             let (song, _) = load_song(&vp)?;
             let lowered = compile::lower(&song, vp.parent())?;
-            let (intro, looped) = lowered.module.songs[0].intro_and_loop_frames();
-            fixed_frames = Some(intro + looped * opts.loops.max(1) + (opts.tail_seconds * 60.0988) as u32);
+            let end = lowered.module.songs[0].frames_for_loops(opts.loops);
+            fixed_frames = Some(end + (opts.tail_seconds * 60.0988) as u32);
         }
         let r = match fixed_frames {
             Some(frames) => {
@@ -554,10 +554,11 @@ fn render(a: &Args) -> Result<()> {
         let s = &lowered.module.songs[0];
         sample_names = s.samples.iter().map(|x| x.name.clone()).collect();
         let (intro, looped) = s.intro_and_loop_frames();
+        let end = s.frames_for_loops(opts.loops);
         let tail = (opts.tail_seconds * 60.0988) as u32;
-        fixed_frames = Some(intro + looped * opts.loops.max(1) + tail);
+        fixed_frames = Some(end + tail);
         // The tail is silence after the last loop, not the song starting over.
-        opts.cut_frame = Some(intro + looped * opts.loops.max(1));
+        opts.cut_frame = Some(end);
         bpm_from_vip = Some(song.bpm as f64);
         println!("from {}: intro {} frames, loop {} frames × {}", vp.display(), intro, looped, opts.loops.max(1));
     }

@@ -429,7 +429,11 @@ fn viper_nsf_header(load: u16, init: u16, play: u16, songs: u8, name: &str, arti
     put(&mut h, 0x0E, name);
     put(&mut h, 0x2E, artist);
     put(&mut h, 0x4E, copyright);
-    h[0x6E..0x70].copy_from_slice(&0x411Au16.to_le_bytes());
+    // 16639 us: the NES's real NTSC frame (60.0988 Hz), which the cartridge
+    // runs at and every frame count in viper assumes. The customary 16666
+    // (60.00 Hz) plays 0.16% slow and drifts ~0.4 s from the frame clock
+    // over a four-minute song.
+    h[0x6E..0x70].copy_from_slice(&16639u16.to_le_bytes());
     h[0x78..0x7A].copy_from_slice(&0x4E20u16.to_le_bytes());
     h[0x7B] = expansion;
     h

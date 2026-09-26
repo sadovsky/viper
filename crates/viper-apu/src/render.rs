@@ -98,24 +98,30 @@ fn run(nsf: &Nsf, opts: &RenderOptions, frames: u32, mask: u8, dmc_filter: Optio
     p.set_mask(mask);
     p.apu.dmc_filter = dmc_filter;
     p.init(opts.song)?;
+    let mut cut_at = None;
     for f in 0..frames {
         match cut {
             Some(c) if f >= c => {
-                if f == c { p.silence(); }
+                if f == c {
+                    p.silence();
+                    cut_at = Some(p.samples.len());
+                }
                 p.frame_idle();
             }
             _ => { p.frame()?; }
         }
     }
-    if let Some(c) = cut {
-        fade_into_cut(&mut p.samples, c, opts.sample_rate);
+    if let Some(at) = cut_at {
+        fade_into_cut(&mut p.samples, at, opts.sample_rate);
     }
     Ok(p)
 }
 
 /// A 10 ms ramp down to the cut so the silence does not start with a click.
-fn fade_into_cut(samples: &mut [f32], cut_frame: u32, sample_rate: u32) {
-    let at = (cut_frame as f64 * sample_rate as f64 / 60.0988) as usize;
+/// `at` is the sample index where the cut happened, taken as it happened:
+/// the frame rate comes from the NSF header, so converting a frame number
+/// with a fixed rate could miss.
+fn fade_into_cut(samples: &mut [f32], at: usize, sample_rate: u32) {
     let n = (sample_rate / 100) as usize;
     if at == 0 || at > samples.len() { return; }
     let start = at.saturating_sub(n);
