@@ -133,13 +133,7 @@ pub fn encode_stream(rows: &[Vec<Event>]) -> Vec<u8> {
 }
 
 fn fixed_8_8(frames: f64) -> Result<(u8, u8)> {
-    if frames < 1.0 {
-        bail!("frames per row {:.3} is below 1 (BPM too high for 16th-note rows)", frames);
-    }
-    if frames >= 256.0 {
-        bail!("frames per row {:.1} exceeds 255 (BPM too low)", frames);
-    }
-    let fixed = (frames * 256.0).round() as u32;
+    let fixed = Song::speed_8_8(frames)?;
     Ok(((fixed & 0xFF) as u8, (fixed >> 8) as u8))
 }
 
@@ -468,7 +462,7 @@ mod tests {
 
     #[test]
     fn layout_wraps_song_data_around_the_sample_area() {
-        let mut lay = Layout { base: 0x8000, image: vec![0; 0x3FF0], blobs: vec![vec![0x55; 17]], blob_addr: vec![0xC000], samples_placed: false };
+        let mut lay = Layout { base: 0x8000, image: vec![0; 0x3FF0], blobs: vec![vec![0x55; 17]], blob_addr: vec![0xC000], samples_placed: false, spilled: false };
         // 32 bytes no longer fit before $C000: samples go down first, data after.
         let a = lay.place(&[1u8; 32]).unwrap();
         assert!(lay.samples_placed);

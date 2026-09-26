@@ -14,7 +14,7 @@
 //! * PU notes index the period table as MIDI − 24; TRI adds an octave;
 //!   NOI maps pitch to the 16 noise periods; DPCM maps C-4.. to samples.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -43,6 +43,8 @@ fn lower_instrument(inst: &Instrument) -> NsfInstrument {
 pub struct Lowered {
     pub module: Module,
     pub warnings: Vec<String>,
+    /// Mid-song tempo changes lowered to Speed events.
+    pub tempo_changes: usize,
 }
 
 /// Lower a song. `base_dir` resolves `@dpcm` sample paths.
@@ -202,6 +204,8 @@ pub fn lower_with(song: &Song, base_dir: Option<&Path>, pack: usize) -> Result<L
         warnings.push(format!("effect `{}` has no NSF meaning; ignored", c));
     }
 
+    let (patterns, order, tempo_changes) = lower_tempo_map(song, patterns, order, loop_pos, &mut warnings)?;
+
     let title = if song.title.is_empty() { "viper".to_string() } else { song.title.clone() };
     let (patterns, order, loop_pos, rows_per_pattern) = pack_patterns(patterns, order, loop_pos, pack);
     let nsf_song = NsfSong {
@@ -224,7 +228,47 @@ pub fn lower_with(song: &Song, base_dir: Option<&Path>, pack: usize) -> Result<L
             expansion: if song.expansion { Expansion::Vrc6 } else { Expansion::None },
         },
         warnings,
+        tempo_changes,
     })
+}
+
+/// `@tempo` → `Event::Speed` on channel 0 of the row it lands on.
+///
+/// Tempo rows are absolute rows of the flattened order, but a phrase can be
+/// used at several places and a change belongs to one of them, so every
+/// order entry that carries a change gets its own copy of its pattern. The
+/// loop target also gets the tempo in effect there, or the second pass
+/// would play at whatever tempo the song ended on.
+fn lower_tempo_map(song: &Song, mut patterns: Vec<Pattern>, mut order: Vec<usize>, loop_pos: usize, warnings: &mut Vec<String>) -> Result<(Vec<Pattern>, Vec<usize>, usize)> {
+    if song.tempo_map.is_empty() {
+        return Ok((patterns, order, 0));
+    }
+    let speed = |bpm: u16| NsfSong::speed_8_8(NsfSong::frames_per_row_for_bpm(bpm as f64)).with_context(|| format!("@tempo {} BPM", bpm));
+    let mut at: BTreeMap<usize, BTreeMap<usize, u16>> = BTreeMap::new(); // order index -> step -> speed
+    let mut placed = 0usize;
+    for &(row, bpm) in &song.tempo_map {
+        let idx = row / STEPS_PER_PHRASE;
+        if idx >= order.len() {
+            warnings.push(format!("@tempo at row {} is past the end of the song; ignored", row));
+            continue;
+        }
+        at.entry(idx).or_default().insert(row % STEPS_PER_PHRASE, speed(bpm)?);
+        placed += 1;
+    }
+    if loop_pos < order.len() {
+        let lp = loop_pos * STEPS_PER_PHRASE;
+        let bpm = song.tempo_map.iter().filter(|t| t.0 <= lp).last().map(|t| t.1).unwrap_or(song.bpm);
+        at.entry(loop_pos).or_default().entry(0).or_insert(speed(bpm)?);
+    }
+    for (idx, steps) in at {
+        let mut pat = patterns[order[idx]].clone();
+        for (step, v) in steps {
+            pat.rows[step][0].insert(0, Event::Speed(v));
+        }
+        patterns.push(pat);
+        order[idx] = patterns.len() - 1;
+    }
+    Ok((patterns, order, placed))
 }
 
 pub struct Compiled {
@@ -291,5 +335,34 @@ mod tests {
         // DPCM never gets Off
         assert!(rows[0][4].is_empty());
         assert_eq!(l.module.songs[0].samples.len(), 3);
+    }
+
+    #[test]
+    fn the_tempo_map_lowers_to_speed_events_on_its_own_order_entry() {
+        let mut song = Song::default();
+        song.bpm = 150;
+        song.phrases[0].cells[0][0] = crate::Cell { note: Some(64), ..Default::default() };
+        song.order = vec![0, 0];
+        song.tempo_map = vec![(8, 300)];
+        let l = lower(&song, None).unwrap();
+        let s = &l.module.songs[0];
+        assert_eq!(l.tempo_changes, 1);
+        // Order entry 0 got its own copy; entry 1 still plays the original.
+        assert_ne!(s.order[0], s.order[1]);
+        let first = &s.patterns[s.order[0]].rows;
+        assert_eq!(first[8][0], vec![Event::Speed(768)]);
+        // The loop target resets to the tempo in effect there (the initial one).
+        assert_eq!(first[0][0][0], Event::Speed(1536));
+        assert!(s.patterns[s.order[1]].rows.iter().all(|r| r[0].iter().all(|e| !matches!(e, Event::Speed(_)))));
+        // 8×6 + 8×3, then a second pass entirely at 3.0.
+        assert_eq!(s.total_frames(), 48 + 24 + 48);
+    }
+
+    #[test]
+    fn a_tempo_too_fast_for_the_row_clock_is_an_error() {
+        let mut song = Song::default();
+        song.bpm = 150;
+        song.tempo_map = vec![(4, 1000)];
+        assert!(lower(&song, None).is_err());
     }
 }

@@ -167,15 +167,43 @@ impl Song {
     pub fn frames_per_row_for_bpm(bpm: f64) -> f64 {
         900.0 / bpm.max(1.0)
     }
-    pub fn total_rows(&self) -> usize {
-        self.order.len() * self.rows_per_pattern as usize
+    /// The driver's 8.8 row clock for a frames-per-row value, the one
+    /// conversion shared by the song header and mid-song Speed events.
+    pub fn speed_8_8(frames: f64) -> anyhow::Result<u16> {
+        if frames < 1.0 {
+            anyhow::bail!("frames per row {:.3} is below 1 (BPM too high for 16th-note rows)", frames);
+        }
+        if frames >= 256.0 {
+            anyhow::bail!("frames per row {:.1} exceeds 255 (BPM too low)", frames);
+        }
+        Ok((frames * 256.0).round() as u16)
     }
-    /// Exact frame count for `rows` rows under the driver's 8.8 row clock,
-    /// starting with an empty fractional accumulator.
-    pub fn frames_for_rows(&self, rows: usize) -> u32 {
-        // The driver requires >= 1 frame per row; mirror that floor so an
-        // out-of-range tempo cannot spin here (emit() rejects it anyway).
-        let speed = ((self.frames_per_row * 256.0).round() as i64).max(256);
+    /// The events on row `row` of the flattened order, if it exists.
+    fn row_events(&self, row: usize) -> Option<&[Vec<Event>; 5]> {
+        let rpp = self.rows_per_pattern.max(1) as usize;
+        let p = self.order.get(row / rpp)?;
+        self.patterns.get(*p)?.rows.get(row % rpp)
+    }
+    /// A Speed event on this row, if any (song-wide, on whichever channel).
+    fn speed_on(&self, row: usize) -> Option<i64> {
+        self.row_events(row)?.iter().flatten().find_map(|e| match e {
+            Event::Speed(v) => Some(*v as i64),
+            _ => None,
+        })
+    }
+    fn initial_speed(&self) -> i64 {
+        (self.frames_per_row * 256.0).round() as i64
+    }
+    /// The row clock in effect when row `row` starts, before its own events.
+    fn speed_before(&self, row: usize) -> i64 {
+        (0..row).filter_map(|r| self.speed_on(r)).last().unwrap_or_else(|| self.initial_speed())
+    }
+    /// Exact frames for `rows` rows starting at flattened row `start`, with
+    /// the row clock at `speed` and an empty fractional accumulator. Follows
+    /// `driver_play`: a row's Speed event is applied before its length is
+    /// added, so it sets the length of its own row, and the fraction left
+    /// over from the row before is kept.
+    fn walk_frames(&self, start: usize, rows: usize, mut speed: i64) -> u32 {
         let mut cnt: i64 = 0;
         let mut frames: u32 = 0;
         let mut done = 0usize;
@@ -184,18 +212,35 @@ impl Song {
                 if done == rows {
                     return frames;
                 }
+                if let Some(v) = self.speed_on(start + done) {
+                    speed = v;
+                }
                 done += 1;
-                cnt += speed;
+                // The driver requires >= 1 frame per row; mirror that floor
+                // so an out-of-range tempo cannot spin here (emit() rejects
+                // it anyway).
+                cnt += speed.max(256);
             }
             cnt -= 256;
             frames += 1;
         }
     }
+    pub fn total_rows(&self) -> usize {
+        self.order.len() * self.rows_per_pattern as usize
+    }
+    /// Exact frame count for `rows` rows under the driver's 8.8 row clock,
+    /// starting with an empty fractional accumulator.
+    /// Speed events in the patterns are followed.
+    pub fn frames_for_rows(&self, rows: usize) -> u32 {
+        self.walk_frames(0, rows, self.initial_speed())
+    }
     /// Frames before the loop point (the intro) and frames per loop pass.
+    /// The loop pass starts at whatever row clock is in effect there.
     pub fn intro_and_loop_frames(&self) -> (u32, u32) {
         let rpp = self.rows_per_pattern as usize;
-        let intro = self.frames_for_rows(self.loop_pos.min(self.order.len()) * rpp);
-        let looped = self.frames_for_rows((self.order.len() - self.loop_pos.min(self.order.len())) * rpp);
+        let lp = self.loop_pos.min(self.order.len()) * rpp;
+        let intro = self.frames_for_rows(lp);
+        let looped = self.walk_frames(lp, self.total_rows() - lp, self.speed_before(lp));
         (intro, looped)
     }
     pub fn total_frames(&self) -> u32 {
@@ -231,6 +276,28 @@ mod tests {
             samples: Vec::new(),
         };
         (0..rows).map(|r| s.frames_for_rows(r)).collect()
+    }
+
+    #[test]
+    fn a_speed_event_sets_the_length_of_its_own_row() {
+        // 16 rows at 6 frames, Speed(3.0) on row 8: 8×6 + 8×3.
+        let mut pat = Pattern::new(16);
+        pat.rows[8][0].push(Event::Speed(3 * 256));
+        let s = Song {
+            title: String::new(),
+            frames_per_row: 6.0,
+            rows_per_pattern: 16,
+            patterns: vec![pat],
+            order: vec![0, 0],
+            loop_pos: 1,
+            instruments: Vec::new(),
+            samples: Vec::new(),
+        };
+        assert_eq!(s.frames_for_rows(16), 72);
+        assert_eq!(s.frames_for_rows(9), 51);
+        // The loop pass starts at 3.0 (the tempo the intro ended on) until
+        // its own row 8 sets it again.
+        assert_eq!(s.intro_and_loop_frames(), (72, 48));
     }
 
     #[test]

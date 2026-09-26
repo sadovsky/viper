@@ -144,12 +144,13 @@ fn check(a: &Args) -> Result<()> {
     }
     let s = &lowered.module.songs[0];
     println!(
-        "{}: {} phrases, order {} entries, {} BPM ({:.2} frames/row), {} frames ≈ {:.1}s",
+        "{}: {} phrases, order {} entries, {} BPM ({:.2} frames/row){}, {} frames ≈ {:.1}s",
         path.display(),
         song.phrases.len(),
         s.order.len(),
         song.bpm,
         s.frames_per_row,
+        if lowered.tempo_changes > 0 { format!(", tempo changes {}", lowered.tempo_changes) } else { String::new() },
         s.total_frames(),
         s.total_frames() as f64 / 60.0988
     );
@@ -374,6 +375,9 @@ fn compile_cmd(a: &Args) -> Result<()> {
             if warn {
                 for w in &lowered.warnings {
                     eprintln!("warning: {}: {}", path.display(), w);
+                }
+                if lowered.tempo_changes > 0 {
+                    println!("tempo    {}: {} changes", path.display(), lowered.tempo_changes);
                 }
             }
             total_frames += lowered.module.songs[0].total_frames();

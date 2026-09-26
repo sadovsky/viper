@@ -142,6 +142,10 @@ pub fn to_vip(song: &Song) -> String {
         write!(out, "  order=[{}]  loop={:02X}", list.join(","), song.loop_pos).unwrap();
     }
     out.push('\n');
+    if !song.tempo_map.is_empty() {
+        let t: Vec<String> = song.tempo_map.iter().map(|(r, b)| format!("{}={}", r, b)).collect();
+        writeln!(out, "@tempo  {}", t.join("  ")).unwrap();
+    }
     if !song.title.is_empty() || !song.artist.is_empty() || !song.copyright.is_empty() || !song.key_name.is_empty() {
         write!(out, "@meta ").unwrap();
         if !song.title.is_empty() { write!(out, " title={:?}", song.title).unwrap(); }
@@ -686,6 +690,15 @@ pub fn save(song: &Song, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tempo_map_round_trips() {
+        let mut song = Song::default();
+        song.tempo_map = vec![(16, 300), (1234, 90)];
+        let (back, _) = from_vip(&to_vip(&song)).unwrap();
+        assert_eq!(back.tempo_map, song.tempo_map);
+        assert!(!to_vip(&Song::default()).contains("@tempo"));
+    }
 
     #[test]
     fn note_round_trip() {
