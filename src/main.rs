@@ -466,6 +466,49 @@ impl Song {
         map
     }
 
+    /// Write `V00` wherever a vibrato should stop.
+    ///
+    /// The driver's vibrato is channel state, not a property of one note:
+    /// once a `Vxy` plays, every later note on that channel wobbles until
+    /// something turns it off. Walk the playback order and give the first
+    /// note without an effect after a vibrato — and the first note of the
+    /// song and of the loop, where the state is unknown — an explicit
+    /// `V00`. Phrases are shared, but a `V00` where vibrato is already off
+    /// changes nothing, so writing it into the shared phrase is safe.
+    /// Channels that never use vibrato are left alone. Returns the count.
+    pub fn stop_vibrato(&mut self) -> usize {
+        let (order, loop_pos) = self.flat_order();
+        let mut n = 0;
+        for ch in 0..3 {
+            let uses = order.iter().any(|&p| self.phrases[p].cells.iter().any(|row| matches!(row[ch].fx, Some((b'V', v)) if v != 0)));
+            if !uses {
+                continue;
+            }
+            let mut on = true;
+            for (pos, &p) in order.iter().enumerate() {
+                if pos == loop_pos {
+                    on = true;
+                }
+                for step in 0..STEPS_PER_PHRASE {
+                    let c = &mut self.phrases[p].cells[step][ch];
+                    if c.note.is_none() {
+                        continue;
+                    }
+                    match c.fx {
+                        Some((b'V', v)) => on = v != 0,
+                        None if on => {
+                            c.fx = Some((b'V', 0));
+                            on = false;
+                            n += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        n
+    }
+
     pub fn has_groove(&self) -> bool {
         self.groove.iter().any(|&g| g != 0)
     }
@@ -5957,6 +6000,31 @@ mod tests {
         app.still = true;
         let b = Breath::new(&app);
         assert_eq!((b.pane(), b.mode(), b.cursor(), b.rec()), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn stop_vibrato_ends_each_vibrato_and_covers_the_loop() {
+        // Phrase 0: a V42 note then a plain one. Phrase 1: plain notes.
+        // Order 1, 0, 1 looping to position 1.
+        let mut song = Song::default();
+        song.phrases.push(Phrase::default());
+        let note = |n: u8, fx| Cell { note: Some(n), fx, ..Default::default() };
+        song.phrases[0].cells[0][0] = note(64, Some((b'V', 0x42)));
+        song.phrases[0].cells[8][0] = note(65, None);
+        song.phrases[1].cells[0][0] = note(60, None);
+        song.phrases[1].cells[4][0] = note(62, None);
+        song.phrases[1].cells[0][1] = note(48, None); // PU2 never vibrates
+        song.order = vec![1, 0, 1];
+        song.loop_pos = 1;
+        let n = song.stop_vibrato();
+        // Song start (phrase 1 step 0) and after the vibrato (phrase 0 step 8).
+        assert_eq!(song.phrases[1].cells[0][0].fx, Some((b'V', 0)));
+        assert_eq!(song.phrases[0].cells[8][0].fx, Some((b'V', 0)));
+        assert_eq!(song.phrases[1].cells[4][0].fx, None);
+        assert_eq!(song.phrases[1].cells[0][1].fx, None);
+        assert_eq!(n, 2);
+        // Idempotent.
+        assert_eq!(song.stop_vibrato(), 0);
     }
 
     #[test]

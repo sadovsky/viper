@@ -27,7 +27,9 @@ usage:
                 [--nsfe out.nsfe]
       several .vip files become one multi-song NSF (album bundle); an .nsfe
       output (by extension or --nsfe) carries per-track titles and times
-  viper fmt song.vip [-o out.vip]           rewrite in canonical form
+  viper fmt song.vip [-o out.vip] [--stop-vibrato]
+                                            rewrite in canonical form; optionally
+                                            end each vibrato with V00
   viper render song.nsf [-o mix.wav] [--stems DIR] [--triggers drums.mid]
                         [--log writes.txt] [--loops N] [--frames N]
                         [--vip song.vip] [--song N] [--rate HZ] [--bpm B]
@@ -74,7 +76,7 @@ impl Args {
         while i < args.len() {
             let a = &args[i];
             if let Some(name) = a.strip_prefix("--") {
-                let takes_value = !matches!(name, "help" | "stems-only");
+                let takes_value = !matches!(name, "help" | "stems-only" | "stop-vibrato");
                 if takes_value && i + 1 < args.len() && !args[i + 1].starts_with("--") {
                     flags.push((name.to_string(), Some(args[i + 1].clone())));
                     i += 2;
@@ -91,6 +93,9 @@ impl Args {
             i += 1;
         }
         Self { positional, flags }
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|(n, _)| n == name)
     }
     fn get(&self, name: &str) -> Option<&str> {
         self.flags.iter().rev().find(|(n, _)| n == name).and_then(|(_, v)| v.as_deref())
@@ -327,9 +332,12 @@ fn dpcm_cmd(a: &Args) -> Result<()> {
 fn fmt(a: &Args) -> Result<()> {
     let path = a.positional.first().map(PathBuf::from).context("fmt: need a .vip path")?;
     let out = a.get("out").map(PathBuf::from).unwrap_or_else(|| path.clone());
-    let (song, warnings) = load_song(&path)?;
+    let (mut song, warnings) = load_song(&path)?;
     for w in &warnings {
         eprintln!("warning: {}", w);
+    }
+    if a.flag("stop-vibrato") {
+        println!("vibrato  {} V00 written", song.stop_vibrato());
     }
     std::fs::write(&out, vip::to_vip(&song)).with_context(|| format!("write {}", out.display()))?;
     println!("{} → {}", path.display(), out.display());

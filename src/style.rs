@@ -982,6 +982,8 @@ pub fn generate_with_info(style: &Style, p: &GenParams) -> Result<(Song, GenInfo
     }
     song.order = order;
     song.loop_pos = loop_pos.unwrap_or(0).min(song.order.len().saturating_sub(1));
+    // A riff's `fx=V..` is for that riff's notes only.
+    song.stop_vibrato();
     song.current_phrase = song.order.first().copied().unwrap_or(0);
     song.title = title(style, &mut ctx.rng);
     song.artist = p.artist.clone();

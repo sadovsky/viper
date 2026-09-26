@@ -152,7 +152,7 @@ fn a_seed_generates_the_same_song_every_time() {
     // fixture to review on every change, and nobody would.
     let digest = a.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     assert_eq!(
-        digest, 0x9efe_e423_8d3d_0182,
+        digest, 0x277c_2dbf_4bab_9606,
         "seed 1 no longer generates the same twelve songs; if that was deliberate, update this"
     );
     let _ = std::fs::remove_dir_all(&tmp);

@@ -184,6 +184,10 @@ pub struct TrackMap {
     pub fill: bool,
     pub vibrato: Option<(u8, u8)>,
     pub vibrato_min_rows: usize,
+    /// The same threshold in time, which survives a change of grid: a
+    /// note shorter than this ends before its vibrato gets going and is
+    /// heard as a flat sag, not a wobble.
+    pub vibrato_min_ms: Option<f64>,
     /// Per-track override of the song's velocity handling.
     pub velocity: Option<Velocity>,
     /// Which of the matching MIDI tracks to take, 1-based: tabs often
@@ -292,6 +296,9 @@ pub struct Map {
     /// the map file. Lets `viper import --map x.vmap` stand alone.
     pub source: Option<PathBuf>,
     pub autodrums: Option<AutoDrums>,
+    /// `@song outro=MS`: rest appended after the last note, so the final
+    /// hit's decay and release play out before the song loops or ends.
+    pub outro_ms: f64,
 }
 
 fn parse_noi_target(v: &str) -> Result<DrumTarget> {
@@ -345,6 +352,7 @@ pub fn parse_map(text: &str) -> Result<Map> {
                         "bpm" => m.bpm = if v == "auto" { None } else { Some(v.parse().with_context(ctx)?) },
                         "transpose" => m.transpose = v.parse().with_context(ctx)?,
                         "velocity" => m.velocity = Velocity::parse(&v).with_context(ctx)?,
+                        "outro" => m.outro_ms = v.parse().with_context(ctx)?,
                         "grid" => {
                             m.grid = v.parse().with_context(ctx)?;
                             if ![16, 32, 48, 96].contains(&m.grid) { bail!("{}: grid must be 16, 32, 48 or 96", ctx()); }
@@ -354,7 +362,7 @@ pub fn parse_map(text: &str) -> Result<Map> {
                 }
             }
             "track" => {
-                let mut t = TrackMap { midi: String::new(), ch: None, instr: 0, flatten: "top".into(), octave: 0, drums: false, fill: false, vibrato: None, vibrato_min_rows: 2, velocity: None, nth: 1 };
+                let mut t = TrackMap { midi: String::new(), ch: None, instr: 0, flatten: "top".into(), octave: 0, drums: false, fill: false, vibrato: None, vibrato_min_rows: 2, vibrato_min_ms: None, velocity: None, nth: 1 };
                 for (k, v) in kv(args) {
                     match k.as_str() {
                         "midi" => t.midi = v,
@@ -366,6 +374,7 @@ pub fn parse_map(text: &str) -> Result<Map> {
                         "fill" => t.fill = v == "1" || v == "on",
                         "vibrato" => t.vibrato = Some(parse_fx(&v).filter(|f| f.0 == b'V').ok_or_else(|| anyhow!("{}: vibrato= wants Vxy (two hex digits), got {:?}", ctx(), v))?),
                         "vibrato_min_rows" => t.vibrato_min_rows = v.parse().with_context(ctx)?,
+                        "vibrato_min_ms" => t.vibrato_min_ms = Some(v.parse().with_context(ctx)?),
                         "velocity" => t.velocity = Some(Velocity::parse(&v).with_context(ctx)?),
                         "nth" => t.nth = v.parse::<usize>().with_context(ctx)?.max(1),
                         _ => {}
@@ -786,6 +795,18 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
         for (r, n) in lane { last_row = last_row.max(r + n.len_rows); }
     }
     if let Some((&r, _)) = drum_rows.iter().next_back() { last_row = last_row.max(r + 1); }
+    // Frames per row at a row, following the tempo map (900 / row-BPM, as
+    // the driver counts), for thresholds given in time.
+    let bpm_at = |row: usize| tempo_map.iter().take_while(|t| t.0 <= row).last().map(|t| t.1).unwrap_or(song_bpm);
+    let frames_per_row = |row: usize| 900.0 / bpm_at(row).max(1) as f64;
+    const FRAME_MS: f64 = 1000.0 / 60.0988;
+    if map.outro_ms > 0.0 {
+        let mut ms = 0.0;
+        while ms < map.outro_ms {
+            ms += frames_per_row(last_row) * FRAME_MS;
+            last_row += 1;
+        }
+    }
     let total_rows = last_row.div_ceil(STEPS_PER_PHRASE) * STEPS_PER_PHRASE;
     report.rows = total_rows;
     let nphr = total_rows / STEPS_PER_PHRASE;
@@ -809,7 +830,9 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
             }
             // The predicate ignores the vibrato itself: a note shorter than the
             // threshold gets no vibrato whatever depth was configured.
-            let fx = tm.vibrato.filter(|_| n.len_rows >= tm.vibrato_min_rows);
+            let long_enough = n.len_rows >= tm.vibrato_min_rows
+                && tm.vibrato_min_ms.is_none_or(|min| (*r..r + n.len_rows).map(frames_per_row).sum::<f64>() * FRAME_MS >= min);
+            let fx = tm.vibrato.filter(|_| long_enough);
             let vol = tm.velocity.unwrap_or(map.velocity).vol(n.vel);
             report.note_volume(vol);
             grid[*r][*ch] = Cell { note: Some(n.key), instr: tm.instr, vol, fx, hold: false };
@@ -850,24 +873,29 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
         if dpcm_hits.len() > 1 { report.drum_dpcm_conflicts += 1; }
         dpcm_hits.sort_by_key(|(k, _, _)| rank(&map.priority_dpcm, *k));
         if noi_hits.len() > 1 { report.noi_conflicts += 1; }
-        noi_hits.sort_by_key(|(k, _, _, _)| rank(&map.priority_noi, *k));
+        // Losers on the DPCM slot with a fallback join the noise channel's
+        // contest. Listed in the noise priority they compete by rank (a kick
+        // can outrank a hat); unlisted they rank last, so they only take the
+        // channel when it is otherwise free.
+        let direct = noi_hits.len();
+        for (k, _, vel) in dpcm_hits.iter().skip(1) {
+            match map.fallback.get(k) {
+                Some(DrumTarget::Noi { note, instr }) => noi_hits.push((*k, *note, *instr, *vel)),
+                _ => report.drum_dropped += 1,
+            }
+        }
+        let fallbacks = noi_hits.len() - direct;
+        // Stable: a direct hit beats a fallback of the same rank.
+        let mut ranked: Vec<(usize, (u8, u8, u8, (u8, Velocity)))> = noi_hits.into_iter().enumerate().collect();
+        ranked.sort_by_key(|(i, (k, _, _, _))| (rank(&map.priority_noi, *k), *i >= direct));
+        let won_by_fallback = ranked.first().is_some_and(|(i, _)| *i >= direct);
+        report.drum_fallbacks += won_by_fallback as usize;
+        report.drum_dropped += fallbacks - won_by_fallback as usize;
+        let noi_hits: Vec<(u8, u8, u8, (u8, Velocity))> = ranked.into_iter().map(|(_, h)| h).collect();
         if let Some((_, slot, (vel, vh))) = dpcm_hits.first() {
             let vol = vh.vol(*vel);
             report.note_volume(vol);
             grid[*r][4] = Cell { note: Some(60 + slot), instr: 0, vol, fx: None, hold: false };
-        }
-        // losers on the DPCM slot may fall back to the noise channel
-        for (k, _, vel) in dpcm_hits.iter().skip(1) {
-            if let Some(DrumTarget::Noi { note, instr }) = map.fallback.get(k) {
-                if noi_hits.is_empty() {
-                    noi_hits.push((*k, *note, *instr, *vel));
-                    report.drum_fallbacks += 1;
-                } else {
-                    report.drum_dropped += 1;
-                }
-            } else {
-                report.drum_dropped += 1;
-            }
         }
         if let Some((_, note, instr, (vel, vh))) = noi_hits.first() {
             let vol = vh.vol(*vel);
@@ -1339,5 +1367,55 @@ mod tests {
     fn a_malformed_vibrato_is_an_error() {
         assert!(parse_map("@song title=T\n@track midi=lead ch=PU1 vibrato=V4\n").is_err());
         assert!(parse_map("@song title=T\n@track midi=lead ch=PU1 vibrato=S42\n").is_err());
+    }
+
+    #[test]
+    fn a_time_threshold_keeps_vibrato_off_short_notes_at_any_grid() {
+        // 120 BPM at grid=96: a row is 900/480 = 1.875 frames. A quarter
+        // (24 rows, 45 frames, ~750 ms) passes 270 ms; a 16th (6 rows, ~190
+        // ms) does not, though it clears vibrato_min_rows=4.
+        let bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(0, 64), off(480, 64), on(480, 65), off(600, 65)])]);
+        let map = parse_map("@song title=T bpm=auto grid=96\n@track midi=lead ch=PU1 vibrato=V42 vibrato_min_rows=4 vibrato_min_ms=270\n").unwrap();
+        let (song, _) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        let (order, _) = song.flat_order();
+        let cell = |row: usize| song.phrases[order[row / 16]].cells[row % 16][0];
+        assert_eq!(cell(0).fx, Some((b'V', 0x42)));
+        assert_eq!(cell(24).note, Some(65));
+        assert_eq!(cell(24).fx, Some((b'V', 0)));
+    }
+
+    #[test]
+    fn an_outro_leaves_room_after_the_last_note() {
+        // Last note ends at row 16 (one 120 BPM bar of 16ths, 7.5 frames a
+        // row); a 1000 ms outro is 9 more rows, so the song runs to row 25
+        // and rounds up to 32.
+        let bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(0, 64), off(1920, 64)])]);
+        let plain = parse_map("@song title=T bpm=auto\n@track midi=lead ch=PU1\n").unwrap();
+        let outro = parse_map("@song title=T bpm=auto outro=1000\n@track midi=lead ch=PU1\n").unwrap();
+        let midi = parse_midi(&bytes).unwrap();
+        assert_eq!(import(&midi, &plain).unwrap().1.rows, 16);
+        assert_eq!(import(&midi, &outro).unwrap().1.rows, 32);
+    }
+
+    #[test]
+    fn a_displaced_kick_outranks_a_hat_when_the_noise_priority_says_so() {
+        // Kick + snare + hat on one row: the snare takes DPCM. Unlisted, the
+        // kick only falls back to a free noise channel, so the hat stays;
+        // listed ahead of the hat, the kick takes the noise channel.
+        let bytes = smf_raw(&[(0, 120)], &[("drums", vec![
+            (0, vec![0x99, 36, 100]), (60, vec![0x89, 36, 0]),
+            (0, vec![0x99, 38, 100]), (60, vec![0x89, 38, 0]),
+            (0, vec![0x99, 42, 100]), (60, vec![0x89, 42, 0]),
+        ])]);
+        let base = "@song title=T bpm=auto\n@track midi=drums drums=1\n@drum 36 dpcm=0\n@drum 38 dpcm=1\n@drum 42 noi=C-6/03\n@fallback 36 noi=C-2/05\n";
+        let midi = parse_midi(&bytes).unwrap();
+        let (song, rep) = import(&midi, &parse_map(&format!("{}@priority dpcm=38,36 noi=42\n", base)).unwrap()).unwrap();
+        let c = song.phrases[song.order[0]].cells[0];
+        assert_eq!((c[4].note, c[3].note), (Some(61), Some(84)));
+        assert_eq!((rep.drum_fallbacks, rep.drum_dropped), (0, 1));
+        let (song, rep) = import(&midi, &parse_map(&format!("{}@priority dpcm=38,36 noi=36,42\n", base)).unwrap()).unwrap();
+        let c = song.phrases[song.order[0]].cells[0];
+        assert_eq!((c[4].note, c[3].note, c[3].instr), (Some(61), Some(36), 5));
+        assert_eq!((rep.drum_fallbacks, rep.drum_dropped), (1, 0));
     }
 }
