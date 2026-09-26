@@ -399,7 +399,9 @@ fn compile_cmd(a: &Args) -> Result<()> {
     let driver = driver.unwrap();
     let (mut module, total_frames) = build(1, true)?;
     let mut emitted = viper_nsf::emit(&module, &driver)?;
-    if emitted.spilled {
+    // Only a single song goes into a cartridge bank of its own; a
+    // multi-song NSF (an album volume) may use the whole 32 KB image.
+    if emitted.spilled && songs.len() == 1 {
         // Past $C000 the image is still a valid NSF but no cartridge bank
         // can hold it. Packing phrases into longer patterns trades order
         // list bytes for stream sharing, so try each run length and keep
@@ -407,8 +409,9 @@ fn compile_cmd(a: &Args) -> Result<()> {
         let unpacked = emitted.data_bytes;
         let mut best_k = 1;
         for k in [2usize, 3, 4, 6] {
-            let (packed, _) = build(k, false)?;
-            let again = viper_nsf::emit(&packed, &driver)?;
+            // A packing that does not fit at all is just one that does not help.
+            let Ok((packed, _)) = build(k, false) else { continue };
+            let Ok(again) = viper_nsf::emit(&packed, &driver) else { continue };
             if again.data_bytes < emitted.data_bytes {
                 best_k = k;
                 module = packed;
