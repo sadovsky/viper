@@ -34,6 +34,10 @@ pub struct MidiTrack {
     pub name: String,
     pub notes: Vec<MidiNote>,
     pub channels: Vec<u8>,
+    /// Notes struck again before their note-off: the first is ended there.
+    pub restruck: usize,
+    /// Notes still sounding when the track ended: ended at its last tick.
+    pub dangling: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -80,14 +84,16 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi> {
         let mut running: Option<u8> = None;
         let mut track = MidiTrack::default();
         let mut on: HashMap<(u8, u8), (u64, u8)> = HashMap::new();
+        let mut stale_offs: HashMap<(u8, u8), usize> = HashMap::new();
+        let byte = |i: usize| -> Result<u8> { body.get(i).copied().ok_or_else(|| anyhow!("truncated track at byte {}", i)) };
         while i < body.len() {
             tick += vlq(body, &mut i)?;
-            let mut st = body[i];
+            let mut st = byte(i)?;
             if st == 0xFF {
-                let typ = body[i + 1];
+                let typ = byte(i + 1)?;
                 i += 2;
                 let ln = vlq(body, &mut i)? as usize;
-                let data = &body[i..i + ln];
+                let data = body.get(i..i + ln).ok_or_else(|| anyhow!("truncated track at byte {}", i))?;
                 i += ln;
                 match typ {
                     0x03 => track.name = String::from_utf8_lossy(data).trim().to_string(),
@@ -115,12 +121,12 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi> {
             let ch = st & 0x0F;
             let (a, b) = match kind {
                 0xC0 | 0xD0 => {
-                    let a = body[i];
+                    let a = byte(i)?;
                     i += 1;
                     (a, 0)
                 }
                 _ => {
-                    let (a, b) = (body[i], body[i + 1]);
+                    let (a, b) = (byte(i)?, byte(i + 1)?);
                     i += 2;
                     (a, b)
                 }
@@ -130,15 +136,31 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi> {
             }
             match kind {
                 0x90 if b > 0 => {
-                    on.insert((ch, a), (tick, b));
+                    if let Some((t0, v)) = on.insert((ch, a), (tick, b)) {
+                        // Re-struck before its note-off: the first note ends
+                        // here. Its note-off is still to come and belongs to
+                        // it, so swallow that one; the next closes the second.
+                        track.notes.push(MidiNote { tick: t0, len: tick.saturating_sub(t0).max(1), key: a, vel: v });
+                        track.restruck += 1;
+                        *stale_offs.entry((ch, a)).or_insert(0) += 1;
+                    }
                 }
                 0x80 | 0x90 => {
+                    if let Some(n) = stale_offs.get_mut(&(ch, a)).filter(|n| **n > 0) {
+                        *n -= 1;
+                        continue;
+                    }
                     if let Some((t0, v)) = on.remove(&(ch, a)) {
                         track.notes.push(MidiNote { tick: t0, len: tick.saturating_sub(t0).max(1), key: a, vel: v });
                     }
                 }
                 _ => {}
             }
+        }
+        // A note with no note-off rings to the end of its track.
+        for ((_, key), (t0, vel)) in on.drain() {
+            track.notes.push(MidiNote { tick: t0, len: tick.saturating_sub(t0).max(1), key, vel });
+            track.dangling += 1;
         }
         track.notes.sort_by_key(|n| (n.tick, n.key));
         tracks.push(track);
@@ -342,7 +364,7 @@ pub fn parse_map(text: &str) -> Result<Map> {
                         "octave" => t.octave = v.parse().with_context(ctx)?,
                         "drums" => t.drums = v == "1" || v == "on",
                         "fill" => t.fill = v == "1" || v == "on",
-                        "vibrato" => t.vibrato = parse_fx(&v),
+                        "vibrato" => t.vibrato = Some(parse_fx(&v).filter(|f| f.0 == b'V').ok_or_else(|| anyhow!("{}: vibrato= wants Vxy (two hex digits), got {:?}", ctx(), v))?),
                         "vibrato_min_rows" => t.vibrato_min_rows = v.parse().with_context(ctx)?,
                         "velocity" => t.velocity = Some(Velocity::parse(&v).with_context(ctx)?),
                         "nth" => t.nth = v.parse::<usize>().with_context(ctx)?.max(1),
@@ -484,6 +506,15 @@ pub struct Report {
     pub drum_fallbacks: usize,
     pub drum_dropped: usize,
     pub noi_conflicts: usize,
+    /// GM drum keys the map sends nowhere, with how many hits each.
+    pub unmapped_drums: BTreeMap<u8, usize>,
+    /// Notes re-struck before their note-off, and notes with no note-off.
+    pub restruck: usize,
+    pub dangling: usize,
+    /// `V00` cells written to stop a vibrato, and notes that needed one but
+    /// already carried another effect.
+    pub vibrato_offs: usize,
+    pub vibrato_blocked: usize,
     /// Lowest and highest volume written, so a source with no dynamics is
     /// visible rather than quietly disappointing.
     pub vol_lo: u8,
@@ -506,6 +537,14 @@ impl Report {
             self.chords_flattened, self.voiced_chords, self.notes_clamped, self.tempo_changes, self.filled_rows, self.drums_synthesised,
             self.drum_dpcm_conflicts, self.drum_fallbacks, self.drum_dropped, self.noi_conflicts
         );
+        if !self.unmapped_drums.is_empty() {
+            let list: Vec<String> = self.unmapped_drums.iter().map(|(k, n)| format!("{}×{}", k, n)).collect();
+            s.push_str(&format!(", unmapped drums: {}", list.join(", ")));
+        }
+        s.push_str(&format!("\nnotes restruck {}, dangling {}; vibrato offs {}", self.restruck, self.dangling, self.vibrato_offs));
+        if self.vibrato_blocked > 0 {
+            s.push_str(&format!(" (blocked by another effect {})", self.vibrato_blocked));
+        }
         // vol 0 means "channel default", i.e. velocity was turned off.
         s.push_str(&match (self.vol_lo, self.vol_hi) {
             (0, 0) => "\nvelocity: off (every note at channel default)".to_string(),
@@ -553,18 +592,24 @@ fn find_track<'a>(midi: &'a Midi, name: &str, nth: usize) -> Option<&'a MidiTrac
 
 pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
     let mut report = Report::default();
-    let first_tempo = midi.tempos.first().map(|t| t.1).unwrap_or(120.0);
+    // A MIDI file plays at 120 BPM until its first tempo event.
+    let first_tempo = midi.tempos.iter().filter(|t| t.0 == 0).last().map(|t| t.1).unwrap_or(120.0);
     let bpm = map.bpm.unwrap_or(first_tempo.round() as u16);
     report.bpm = bpm;
-    let tpq = midi.ticks_per_quarter as u64;
+    let tpq = midi.ticks_per_quarter as f64;
     // grid=16: a row is a 16th; 32: a 32nd; 48: a 48th, so 16ths and both
     // triplet sizes land on integer rows (a tab in triplets otherwise
     // rounds into a lurch of 3-row and 1-row notes); 96: a 96th, for a
     // tab that mixes 32nds with triplets. The driver quantises rows to
     // frames either way, so a finer grid costs nothing in timing.
-    let rows_per_quarter = match map.grid { 32 => 8, 48 => 12, 96 => 24, _ => 4 } as u64;
-    let row_ticks = (tpq / rows_per_quarter).max(1);
-    let to_row = |tick: u64| -> usize { ((tick as f64 / row_ticks as f64).round()) as usize };
+    let rows_per_quarter = match map.grid { 32 => 8, 48 => 12, 96 => 24, _ => 4 } as usize;
+    let row_ticks = tpq / rows_per_quarter as f64;
+    if row_ticks < 1.0 {
+        report.warnings.push(format!("grid={} is finer than the MIDI's {} ticks per quarter; onsets will collide", map.grid, tpq));
+    }
+    let to_row = |tick: u64| -> usize { (tick as f64 / row_ticks).round() as usize };
+    // `@autodrums` is written in 16ths; scale its rows to the grid.
+    let per16 = rows_per_quarter / 4;
 
     // A row is a 16th (or 32nd with grid=32), so at grid=32 the row clock
     // runs twice as fast: the driver's speed is set from bpm * 2 there, and
@@ -574,20 +619,22 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
     // --- pitched tracks: notes per row, chord sets kept for the cross-track rule
     let mut chords: Vec<BTreeMap<usize, Vec<Cand>>> = Vec::new(); // per track: row -> candidates
     let mut pitched: Vec<(usize, &TrackMap)> = Vec::new();
-    let mut drum_track: Option<(&MidiTrack, &TrackMap)> = None;
+    let mut drum_tracks: Vec<(&MidiTrack, &TrackMap)> = Vec::new();
     for tm in &map.tracks {
         let Some(t) = find_track(midi, &tm.midi, tm.nth) else {
             bail!("no MIDI track matching {:?} (nth={}) (have: {})", tm.midi, tm.nth, midi.tracks.iter().map(|t| format!("{:?}", t.name)).collect::<Vec<_>>().join(", "));
         };
         report.tracks.push(format!("{} → {}", t.name, if tm.drums { "drums".to_string() } else { ["PU1", "PU2", "TRI", "NOI", "DPCM"][tm.ch.unwrap()].to_string() }));
+        report.restruck += t.restruck;
+        report.dangling += t.dangling;
         if tm.drums {
-            drum_track = Some((t, tm));
+            drum_tracks.push((t, tm));
             continue;
         }
         let mut rows: BTreeMap<usize, Vec<Cand>> = BTreeMap::new();
         for n in &t.notes {
             let r = to_row(n.tick);
-            let len = ((n.len as f64 / row_ticks as f64).round() as usize).max(1);
+            let len = ((n.len as f64 / row_ticks).round() as usize).max(1);
             rows.entry(r).or_default().push(Cand { key: n.key, len, vel: n.vel });
         }
         chords.push(rows);
@@ -636,7 +683,10 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
             let mut k = key as i32 + tm.octave * 12 + map.transpose;
             let floor = match tm.ch { Some(2) => 24, _ => 33 }; // TRI down to C1, pulses down to A-1
             if k < floor { k += 12 * ((floor - k + 11) / 12); report.notes_clamped += 1; }
-            if k > 119 { k -= 12 * ((k - 119 + 11) / 12); report.notes_clamped += 1; }
+            // compile clamps the triangle at B-7 (107); drop an octave rather
+            // than let everything above play as that one pitch.
+            let ceil = match tm.ch { Some(2) => 107, _ => 119 };
+            if k > ceil { k -= 12 * ((k - ceil + 11) / 12); report.notes_clamped += 1; }
             lane.insert(*r, RowNote { key: k as u8, len_rows: len, vel: picked.vel });
         }
         lanes.push((tm.ch.unwrap(), lane, tm));
@@ -645,23 +695,44 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
     // --- drums
     // (gm key, velocity) per row: a ghost note and an accent are the same
     // drum, and dropping the difference is what made imported kits sound flat.
-    let mut drum_rows: BTreeMap<usize, Vec<(u8, u8)>> = BTreeMap::new();
-    if let Some((t, _)) = drum_track {
+    // Several drums=1 tracks merge into one kit, each keeping its own
+    // velocity handling.
+    let mut drum_rows: BTreeMap<usize, Vec<(u8, u8, Velocity)>> = BTreeMap::new();
+    for (t, tm) in &drum_tracks {
+        let vh = tm.velocity.unwrap_or(map.velocity);
         for n in &t.notes {
-            drum_rows.entry(to_row(n.tick)).or_default().push((n.key, n.vel));
+            drum_rows.entry(to_row(n.tick)).or_default().push((n.key, n.vel, vh));
         }
     }
 
-    // --- tempo map: every change after the first, at the row it lands on
-    let mut tempo_map: Vec<(usize, u16)> = Vec::new();
-    for (tick, t) in midi.tempos.iter().skip(1) {
+    // --- tempo map: every change after the start, at the row it lands on.
+    // Values are row-BPM (bpm × grid_mul), the units of `@song bpm`. With a
+    // fixed `bpm=` in the map the MIDI's changes still apply, scaled so the
+    // song starts at the map's tempo.
+    let song_bpm = ((bpm as f64 * grid_mul).round() as u16).max(1);
+    let scale = map.bpm.map(|b| b as f64 / first_tempo).unwrap_or(1.0);
+    let mut raw: Vec<(usize, u16)> = Vec::new();
+    for (tick, t) in midi.tempos.iter().filter(|t| t.0 > 0) {
         let row = to_row(*tick);
-        let val = (t * grid_mul).round() as u16;
-        if tempo_map.last().map(|l| l.1) != Some(val) && val > 0 {
-            tempo_map.push((row, val));
+        let val = (t * scale * grid_mul).round() as u16;
+        if val == 0 { continue; }
+        // Several changes on one row: the last is the one in effect.
+        match raw.last_mut() {
+            Some(l) if l.0 == row => l.1 = val,
+            _ => raw.push((row, val)),
         }
     }
-    tempo_map.dedup_by_key(|e| e.0);
+    let mut tempo_map: Vec<(usize, u16)> = Vec::new();
+    let mut in_effect = song_bpm;
+    for (row, val) in raw {
+        if val != in_effect {
+            tempo_map.push((row, val));
+            in_effect = val;
+        }
+    }
+    if map.bpm.is_some() && !tempo_map.is_empty() && (scale - 1.0).abs() > 1e-9 {
+        report.warnings.push(format!("bpm={} is fixed; the MIDI's {} tempo change(s) are scaled by {:.3} to match", bpm, tempo_map.len(), scale));
+    }
     report.tempo_changes = tempo_map.len();
 
     // --- a drum part for a tab that has none
@@ -682,24 +753,25 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
             let last_row = onsets.iter().copied().max().unwrap_or(0);
             let mut last_kick = usize::MAX;
             for r in &onsets {
-                if last_kick == usize::MAX || r.saturating_sub(last_kick) >= a.kick_gap.max(1) {
-                    drum_rows.entry(*r).or_default().push((36, AUTO_VEL));
+                if last_kick == usize::MAX || r.saturating_sub(last_kick) >= (a.kick_gap * per16).max(1) {
+                    drum_rows.entry(*r).or_default().push((36, AUTO_VEL, map.velocity));
                     last_kick = *r;
                 }
             }
             for r in 0..=last_row {
-                if a.snare_rows.contains(&(r % STEPS_PER_PHRASE)) {
-                    drum_rows.entry(r).or_default().push((38, AUTO_VEL));
+                let in_bar = r % (16 * per16);
+                if in_bar % per16 == 0 && a.snare_rows.contains(&(in_bar / per16)) {
+                    drum_rows.entry(r).or_default().push((38, AUTO_VEL, map.velocity));
                 }
-                if a.hat_every > 0 && r % a.hat_every == 0 {
-                    drum_rows.entry(r).or_default().push((42, AUTO_VEL));
+                if a.hat_every > 0 && r % (a.hat_every * per16) == 0 {
+                    drum_rows.entry(r).or_default().push((42, AUTO_VEL, map.velocity));
                 }
             }
             if a.crash_after > 0 {
                 let mut prev = usize::MAX;
                 for r in &onsets {
-                    if prev == usize::MAX || r - prev >= a.crash_after {
-                        drum_rows.entry(*r).or_default().push((49, AUTO_VEL));
+                    if prev == usize::MAX || r - prev >= a.crash_after * per16 {
+                        drum_rows.entry(*r).or_default().push((49, AUTO_VEL, map.velocity));
                     }
                     prev = *r;
                 }
@@ -747,22 +819,31 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
                 if grid[rr][*ch].note.is_some() { break; } // a new onset wins
                 grid[rr][*ch] = Cell::hold();
             }
+            // This onset cut short whatever was sounding: hold rows past its
+            // own end belong to an earlier, longer note and must not extend
+            // this one. (A lane is walked in row order, so nothing later has
+            // been written yet.) Fill notes only write where the channel is
+            // free, so they never cut anything.
+            if !tm.fill {
+                let mut rr = r + n.len_rows;
+                while rr < total_rows && grid[rr][*ch].hold && grid[rr][*ch].note.is_none() {
+                    grid[rr][*ch] = Cell::default();
+                    rr += 1;
+                }
+            }
         }
     }
-    let drum_vel = drum_track
-        .map(|(_, tm)| tm.velocity.unwrap_or(map.velocity))
-        .unwrap_or(map.velocity);
     for (r, keys) in &drum_rows {
-        let mut dpcm_hits: Vec<(u8, u8, u8)> = Vec::new(); // (gm key, slot, vel)
-        let mut noi_hits: Vec<(u8, u8, u8, u8)> = Vec::new(); // (gm key, note, instr, vel)
+        let mut dpcm_hits: Vec<(u8, u8, (u8, Velocity))> = Vec::new(); // (gm key, slot, vel)
+        let mut noi_hits: Vec<(u8, u8, u8, (u8, Velocity))> = Vec::new(); // (gm key, note, instr, vel)
         let mut seen = Vec::new();
-        for &(k, vel) in keys {
+        for &(k, vel, vh) in keys {
             if seen.contains(&k) { continue; }
             seen.push(k);
             match map.drums.get(&k) {
-                Some(DrumTarget::Dpcm(slot)) => dpcm_hits.push((k, *slot, vel)),
-                Some(DrumTarget::Noi { note, instr }) => noi_hits.push((k, *note, *instr, vel)),
-                None => {}
+                Some(DrumTarget::Dpcm(slot)) => dpcm_hits.push((k, *slot, (vel, vh))),
+                Some(DrumTarget::Noi { note, instr }) => noi_hits.push((k, *note, *instr, (vel, vh))),
+                None => *report.unmapped_drums.entry(k).or_default() += 1,
             }
         }
         let rank = |list: &Vec<u8>, k: u8| list.iter().position(|&x| x == k).unwrap_or(usize::MAX);
@@ -770,8 +851,8 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
         dpcm_hits.sort_by_key(|(k, _, _)| rank(&map.priority_dpcm, *k));
         if noi_hits.len() > 1 { report.noi_conflicts += 1; }
         noi_hits.sort_by_key(|(k, _, _, _)| rank(&map.priority_noi, *k));
-        if let Some((_, slot, vel)) = dpcm_hits.first() {
-            let vol = drum_vel.vol(*vel);
+        if let Some((_, slot, (vel, vh))) = dpcm_hits.first() {
+            let vol = vh.vol(*vel);
             report.note_volume(vol);
             grid[*r][4] = Cell { note: Some(60 + slot), instr: 0, vol, fx: None, hold: false };
         }
@@ -788,15 +869,42 @@ pub fn import(midi: &Midi, map: &Map) -> Result<(Song, Report)> {
                 report.drum_dropped += 1;
             }
         }
-        if let Some((_, note, instr, vel)) = noi_hits.first() {
-            let vol = drum_vel.vol(*vel);
+        if let Some((_, note, instr, (vel, vh))) = noi_hits.first() {
+            let vol = vh.vol(*vel);
             report.note_volume(vol);
             grid[*r][3] = Cell { note: Some(*note), instr: *instr, vol, fx: None, hold: false };
         }
     }
 
+    // --- vibrato off. The driver's vibrato is a channel state that lasts
+    // until something changes it, not a property of one note: turn it off on
+    // the first note that should not wobble. Start as "unknown" so the first
+    // note, which is also where the loop lands, says so explicitly. This
+    // runs on absolute rows, before phrases are shared, so every place a
+    // phrase is used gets the V00 it needs. A channel with no vibrato at all
+    // is left alone.
+    for ch in 0..3 {
+        if !grid.iter().any(|row| matches!(row[ch].fx, Some((b'V', p)) if p != 0)) { continue; }
+        let mut vib_on = true;
+        for row in grid.iter_mut() {
+            let c = &mut row[ch];
+            if c.note.is_none() { continue; }
+            match c.fx {
+                Some((b'V', p)) if p != 0 => vib_on = true,
+                Some((b'V', _)) => vib_on = false,
+                None if vib_on => {
+                    c.fx = Some((b'V', 0));
+                    vib_on = false;
+                    report.vibrato_offs += 1;
+                }
+                Some(_) if vib_on => report.vibrato_blocked += 1,
+                _ => {}
+            }
+        }
+    }
+
     // --- phrases + order (dedupe identical phrases)
-    let mut song = Song { bpm: ((bpm as f64 * grid_mul).round() as u16).max(1), ..Default::default() };
+    let mut song = Song { bpm: song_bpm, ..Default::default() };
     song.tempo_map = tempo_map;
     let (phrases, order) = crate::phrases_from_rows(&grid)?;
     song.phrases = phrases;
@@ -1034,4 +1142,202 @@ mod tests {
         assert!(report.summary().contains("velocity=off"), "and suggests the fix");
     }
 
+    /// A format-1 SMF from raw events, for what `smf` cannot say: several
+    /// tempo events, overlapping notes, missing note-offs. Track 0 holds the
+    /// tempos as (tick, bpm); each other track is (name, [(tick, bytes)]).
+    fn smf_raw(tempos: &[(u64, u32)], tracks: &[(&str, Vec<(u64, Vec<u8>)>)]) -> Vec<u8> {
+        fn vlq(v: u64) -> Vec<u8> {
+            let mut b = vec![(v & 0x7F) as u8];
+            let mut v = v >> 7;
+            while v > 0 { b.push((v & 0x7F) as u8 | 0x80); v >>= 7; }
+            b.reverse();
+            b
+        }
+        fn chunk(out: &mut Vec<u8>, mut ev: Vec<(u64, Vec<u8>)>) {
+            ev.sort_by_key(|e| e.0);
+            let mut body = Vec::new();
+            let mut last = 0;
+            for (t, bytes) in ev {
+                body.extend_from_slice(&vlq(t - last));
+                last = t;
+                body.extend_from_slice(&bytes);
+            }
+            body.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+            out.extend_from_slice(b"MTrk");
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MThd");
+        out.extend_from_slice(&6u32.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&((tracks.len() + 1) as u16).to_be_bytes());
+        out.extend_from_slice(&480u16.to_be_bytes());
+        let t0: Vec<(u64, Vec<u8>)> = tempos.iter().map(|&(t, bpm)| {
+            let us = 60_000_000 / bpm;
+            (t, vec![0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8])
+        }).collect();
+        chunk(&mut out, t0);
+        for (name, ev) in tracks {
+            let mut ev = ev.clone();
+            let mut named = vec![0xFF, 0x03];
+            named.extend_from_slice(&vlq(name.len() as u64));
+            named.extend_from_slice(name.as_bytes());
+            ev.insert(0, (0, named));
+            chunk(&mut out, ev);
+        }
+        out
+    }
+
+    fn on(t: u64, k: u8) -> (u64, Vec<u8>) { (t, vec![0x90, k, 100]) }
+    fn off(t: u64, k: u8) -> (u64, Vec<u8>) { (t, vec![0x80, k, 0]) }
+
+    const LEAD: &str = "@song title=T bpm=auto\n@track midi=lead ch=PU1 vibrato=V42 vibrato_min_rows=2\n@track midi=fills ch=PU1 fill=1\n";
+
+    #[test]
+    fn a_restruck_note_ends_the_first_and_a_missing_note_off_rings_to_the_end() {
+        // E4 struck at 0 and 240, note-offs at 480 and 720; G4 never released.
+        let bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(0, 64), on(240, 64), off(480, 64), off(720, 64), on(720, 67), (960, vec![0xB0, 7, 100])])]);
+        let m = parse_midi(&bytes).unwrap();
+        let t = &m.tracks[1];
+        let e4: Vec<(u64, u64)> = t.notes.iter().filter(|n| n.key == 64).map(|n| (n.tick, n.len)).collect();
+        assert_eq!(e4, vec![(0, 240), (240, 480)]);
+        assert_eq!(t.restruck, 1);
+        assert_eq!(t.dangling, 1);
+        assert_eq!(t.notes.iter().find(|n| n.key == 67).map(|n| n.len), Some(240));
+    }
+
+    #[test]
+    fn a_truncated_track_is_an_error_not_a_panic() {
+        let mut bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(0, 64), off(480, 64)])]);
+        // Cut the last track mid-event and fix up its chunk length.
+        let n = bytes.len();
+        bytes.truncate(n - 6);
+        let at = bytes.windows(4).rposition(|w| w == b"MTrk").unwrap();
+        let len = (bytes.len() - at - 8) as u32;
+        bytes[at + 4..at + 8].copy_from_slice(&len.to_be_bytes());
+        assert!(parse_midi(&bytes).is_err());
+    }
+
+    #[test]
+    fn vibrato_is_turned_off_on_the_first_note_that_should_not_wobble() {
+        // 4 rows (V42), 1 row (V00), 1 row (nothing), 4 rows (V42), 2 rows (V42 again).
+        let bytes = smf_raw(&[(0, 120)], &[("lead", vec![
+            on(0, 64), off(480, 64), on(480, 65), off(600, 65), on(600, 66), off(720, 66),
+            on(720, 67), off(1200, 67), on(1200, 69), off(1440, 69),
+        ])]);
+        let map = parse_map("@song title=T bpm=auto\n@track midi=lead ch=PU1 vibrato=V42 vibrato_min_rows=2\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        let p = &song.phrases[song.order[0]];
+        let fx = |r: usize| p.cells[r][0].fx;
+        assert_eq!(fx(0), Some((b'V', 0x42)));
+        assert_eq!(fx(4), Some((b'V', 0)));
+        assert_eq!(fx(5), None);
+        assert_eq!(fx(6), Some((b'V', 0x42)));
+        assert_eq!(fx(10), Some((b'V', 0x42)));
+        assert_eq!(rep.vibrato_offs, 1);
+        // A channel with no vibrato anywhere gets no V00 at all.
+        assert!(p.cells.iter().all(|row| row[1].fx.is_none()));
+    }
+
+    #[test]
+    fn a_fill_note_after_a_vibrato_note_is_steady() {
+        let bytes = smf_raw(&[(0, 120)], &[
+            ("lead", vec![on(0, 64), off(480, 64)]),
+            ("fills", vec![on(480, 67), off(600, 67)]),
+        ]);
+        let (song, _) = import(&parse_midi(&bytes).unwrap(), &parse_map(LEAD).unwrap()).unwrap();
+        let p = &song.phrases[song.order[0]];
+        assert_eq!(p.cells[4][0].note, Some(67));
+        assert_eq!(p.cells[4][0].fx, Some((b'V', 0)));
+    }
+
+    #[test]
+    fn a_short_note_does_not_inherit_an_earlier_notes_sustain() {
+        // A-4 at row 8 for 8 rows, then C-5 at row 10 for 1 row.
+        let bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(960, 69), off(1920, 69), on(1200, 72), off(1320, 72)])]);
+        let map = parse_map("@song title=T bpm=auto\n@track midi=lead ch=PU1\n").unwrap();
+        let (song, _) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        let p = &song.phrases[song.order[0]];
+        assert_eq!(p.cells[10][0].note, Some(72));
+        for r in 11..16 {
+            assert!(!p.cells[r][0].hold && p.cells[r][0].note.is_none(), "row {} should be empty", r);
+        }
+        let l = crate::compile::lower(&song, None).unwrap();
+        assert_eq!(l.module.songs[0].patterns[song.order[0]].rows[11][0], vec![viper_nsf::Event::Off]);
+    }
+
+    #[test]
+    fn the_tempo_map_keeps_the_last_change_on_a_row_and_a_return_to_the_start() {
+        // 120 → (100 then 140 on the same row) → 120 → 120 again.
+        let bytes = smf_raw(&[(0, 120), (1920, 100), (1920, 140), (3840, 120), (5760, 120)], &[("lead", vec![on(0, 64), off(7680, 64)])]);
+        let map = parse_map("@song title=T bpm=auto\n@track midi=lead ch=PU1\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        assert_eq!(song.bpm, 120);
+        assert_eq!(song.tempo_map, vec![(16, 140), (32, 120)]);
+        assert_eq!(rep.tempo_changes, 2);
+    }
+
+    #[test]
+    fn a_midi_plays_at_120_until_its_first_tempo_event() {
+        let bytes = smf_raw(&[(960, 150)], &[("lead", vec![on(0, 64), off(1920, 64)])]);
+        let map = parse_map("@song title=T bpm=auto grid=32\n@track midi=lead ch=PU1\n").unwrap();
+        let (song, _) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        assert_eq!(song.bpm, 240); // 120 × 2 rows per 16th
+        assert_eq!(song.tempo_map, vec![(16, 300)]);
+    }
+
+    #[test]
+    fn a_fixed_bpm_scales_the_midis_tempo_changes() {
+        let bytes = smf_raw(&[(0, 100), (1920, 150)], &[("lead", vec![on(0, 64), off(3840, 64)])]);
+        let map = parse_map("@song title=T bpm=200\n@track midi=lead ch=PU1\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        assert_eq!(song.bpm, 200);
+        assert_eq!(song.tempo_map, vec![(16, 300)]);
+        assert!(rep.warnings.iter().any(|w| w.contains("scaled")));
+    }
+
+    #[test]
+    fn rows_are_measured_in_fractional_ticks() {
+        // 1024 ticks per quarter would be 85 ticks per row at grid=48 with
+        // integer division; a note 480 quarters in would then land ~2 rows
+        // late. Rewrite the header's division to check.
+        let mut bytes = smf_raw(&[(0, 120)], &[("lead", vec![on(1024 * 100, 64), off(1024 * 101, 64)])]);
+        bytes[12..14].copy_from_slice(&1024u16.to_be_bytes());
+        let map = parse_map("@song title=T bpm=auto grid=48\n@track midi=lead ch=PU1\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        assert_eq!(rep.rows, 1216); // row 1200 + 12 rows, rounded up to a phrase
+        let (order, _) = song.flat_order();
+        assert_eq!(song.phrases[order[1200 / 16]].cells[0][0].note, Some(64));
+    }
+
+    #[test]
+    fn unmapped_drums_are_counted_and_two_drum_tracks_merge() {
+        let bytes = smf_raw(&[(0, 120)], &[
+            ("kit", vec![(0, vec![0x99, 36, 100]), (60, vec![0x89, 36, 0]), (0, vec![0x99, 39, 100]), (60, vec![0x89, 39, 0])]),
+            ("perc", vec![(120, vec![0x99, 38, 100]), (180, vec![0x89, 38, 0])]),
+        ]);
+        let map = parse_map("@song title=T bpm=auto\n@track midi=kit drums=1\n@track midi=perc drums=1\n@drum 36 dpcm=0\n@drum 38 dpcm=1\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        let p = &song.phrases[song.order[0]];
+        assert_eq!(p.cells[0][4].note, Some(60));
+        assert_eq!(p.cells[1][4].note, Some(61));
+        assert_eq!(rep.unmapped_drums.get(&39), Some(&1));
+        assert!(rep.summary().contains("unmapped drums: 39×1"));
+    }
+
+    #[test]
+    fn triangle_notes_above_b7_drop_an_octave() {
+        let bytes = smf_raw(&[(0, 120)], &[("bass", vec![on(0, 110), off(120, 110)])]);
+        let map = parse_map("@song title=T bpm=auto\n@track midi=bass ch=TRI\n").unwrap();
+        let (song, rep) = import(&parse_midi(&bytes).unwrap(), &map).unwrap();
+        assert_eq!(song.phrases[song.order[0]].cells[0][2].note, Some(98));
+        assert_eq!(rep.notes_clamped, 1);
+    }
+
+    #[test]
+    fn a_malformed_vibrato_is_an_error() {
+        assert!(parse_map("@song title=T\n@track midi=lead ch=PU1 vibrato=V4\n").is_err());
+        assert!(parse_map("@song title=T\n@track midi=lead ch=PU1 vibrato=S42\n").is_err());
+    }
 }
