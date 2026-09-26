@@ -504,8 +504,8 @@ enum Motion {
 ///
 /// The numbers come back exactly, because each effect writes its parameter
 /// into the register stream in a form that survives. Measured against the
-/// reference driver: vibrato spans `depth - 1` period units peak to peak and
-/// repeats every `32 / rate` frames; portamento moves `speed` units on its
+/// reference driver: vibrato swings `depth - 1` period units either side of the
+/// note and repeats every `64 / rate` frames; portamento moves `speed` units on its
 /// first frame; and an arpeggio's offsets are just the notes it visits.
 fn classify(periods: &[u16], ch: usize) -> Motion {
     if periods.len() < 3 {
@@ -566,26 +566,27 @@ fn classify(periods: &[u16], ch: usize) -> Motion {
     }
 
     // Vibrato: a wobble narrower than a semitone, repeating. Depth and rate
-    // both fall out of the shape.
-    if hi - lo < 32 {
+    // both fall out of the shape: the driver swings `depth - 1` units either
+    // side of the note, and one full sine takes `64 / rate` frames.
+    if hi - lo < 64 {
         let span = (hi - lo) as u8;
-        // A cycle is one return to the lowest period — the unmodulated pitch,
-        // since this driver bends only upward in period.
-        let mut cycle = 0usize;
-        let mut last: Option<usize> = None;
-        for (i, &p) in periods.iter().enumerate() {
-            if p == lo {
-                if let Some(prev) = last {
-                    if i - prev > 1 {
-                        cycle = i - prev;
-                        break;
-                    }
-                }
-                last = Some(i);
-            }
-        }
-        if let Some(rate) = 32usize.checked_div(cycle) {
-            return Motion::Vibrato { depth: (span + 1).min(15), rate: rate.clamp(1, 15) as u8 };
+        // A cycle is the gap between two arrivals at the trough (or the
+        // crest). Each is a plateau a few frames wide, so measure from where
+        // it starts. A short note may hold only one of each; then the gap
+        // from crest to trough is half a cycle.
+        let starts = |v: u16| -> Vec<usize> { (0..periods.len()).filter(|&i| periods[i] == v && (i == 0 || periods[i - 1] != v)).collect() };
+        let (troughs, crests) = (starts(lo), starts(hi));
+        let cycle = if troughs.len() >= 2 {
+            troughs[troughs.len() - 1] - troughs[troughs.len() - 2]
+        } else if crests.len() >= 2 {
+            crests[crests.len() - 1] - crests[crests.len() - 2]
+        } else if let (Some(&t), Some(&c)) = (troughs.first(), crests.first()) {
+            2 * t.abs_diff(c)
+        } else {
+            0
+        };
+        if let Some(rate) = 64usize.checked_div(cycle) {
+            return Motion::Vibrato { depth: (span / 2 + 1).min(15), rate: rate.clamp(1, 15) as u8 };
         }
     }
     Motion::Steady

@@ -564,8 +564,8 @@ fn ripping_recovers_vibrato_portamento_and_arpeggio() {
             .unwrap_or_default()
     };
     // Every parameter comes back exactly, because each effect leaves its own
-    // number in the register stream in a recoverable form. Vibrato spans
-    // `depth - 1` period units peak to peak and repeats every `32 / rate`
+    // number in the register stream in a recoverable form. Vibrato swings
+    // `depth - 1` period units either side of the note and repeats every `64 / rate`
     // frames; portamento moves `speed` units on its first frame; and an
     // arpeggio's offsets are simply the notes it visits.
     assert_eq!(cell("00"), "C-4:00:0F:V42", "vibrato, depth and rate");

@@ -14,7 +14,7 @@ al 0084D4 .@skip
 al 0084CC .@w
 al 0084BC .write_hi
 al 00849F .@tri
-al 008463 .@vib_neg
+al 008465 .@vib_neg
 al 008685 .vib_table
 al 008470 .@vib_done
 al 008414 .@period_set
