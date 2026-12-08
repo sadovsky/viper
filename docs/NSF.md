@@ -2,11 +2,9 @@
 
 How a `.vip` becomes a Nintendo Sound Format file, how viper plays that
 file back through an emulated APU instead of its own synth, and how the
-result is rendered to stems. This is the viper half of the
-[nintendo-metal](https://github.com/sadovsky/nintendo-metal) project
-plan; the album-specific half (driver source, generator style, reamp
-session) lives in that repo. Nothing in this document is specific to
-one album.
+result is rendered to stems. The 6502 sound driver's source is in
+[`../driver/`](../driver/), and a built copy ships in `tests/fixtures/`. Nothing in this document is
+specific to one album.
 
 Stage numbers refer to [`STAGES.md`](STAGES.md).
 
@@ -85,7 +83,9 @@ expansion byte can no longer lie. See below.
 
 ## Emitter and driver linkage (Stage 18)
 
-viper does **not** own a sound driver. The emitter takes:
+The emitter is not tied to one sound driver. viper ships its own in
+[`driver/`](../driver/), but the emitter only ever sees a driver's build
+output:
 
 - `driver.bin` — assembled driver code, position-fixed at its load
   address.
@@ -102,8 +102,7 @@ hardware requires.
 The bytecode format is whatever the driver reads; viper learns it from
 the symbol map's ABI version, and refuses to link a driver whose ABI it
 doesn't know. This keeps viper generic across drivers and keeps the
-driver free to be as small as it wants (the nintendo-metal target is
-≤1 KB).
+driver free to be as small as it wants (the bundled one is under 2 KB).
 
 `.vip` gains a `@driver` directive (see [`FORMAT.md`](FORMAT.md)):
 
@@ -267,8 +266,7 @@ FCEUX_LOG=out.log FCEUX_FRAMES=300 xvfb-run -a fceux --loadlua tools/fceux_apu_l
 
 Downstream repos are expected to CI the same thing: compile each `.vip`,
 render with viper-apu, dump with an external emulator, `viper verify`,
-fail on any mismatch. nintendo-metal's `session/verify.sh` is the
-template.
+fail on any mismatch.
 
 ## Milestones
 
@@ -282,5 +280,5 @@ template.
 6. **Stage 24** — golden log + `viper verify`; the stress song diffs
    clean against FCEUX.
 
-Stage 18 needs a driver binary to link against; that is Phase 0/1 of the
-nintendo-metal plan and lands there first.
+Stage 18 needs a driver binary to link against; the one it was built
+against ships in `tests/fixtures/`.

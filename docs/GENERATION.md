@@ -43,7 +43,7 @@ disk. Generation never mutates global state.
 The form → phrase → note generator is driven by a **style**: a directory
 holding `style.vps`, written in the same `@directive key=value` grammar
 as `.vip`. viper ships `styles/neutral/`; a genre style lives with the
-music that uses it (nintendo-metal's `style/melodeath/`).
+music that uses it.
 
 ```
 viper gen --style styles/neutral --seed 7 -o songs/        # one song

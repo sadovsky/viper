@@ -212,10 +212,9 @@ Parameters: attack (ms), decay (ms), sustain (0–1), release (ms), duty (0.05�
 
 Design doc: [`NSF.md`](NSF.md). These stages turn viper into the front
 end and compiler for real 2A03 output: songs compile to NSF, play back
-through an emulated APU, and render to per-channel stems. The first
-consumer is [nintendo-metal](https://github.com/sadovsky/nintendo-metal),
-which owns the 6502 driver and the genre style; nothing album-specific
-lives in viper.
+through an emulated APU, and render to per-channel stems. The 6502
+driver lives in `driver/`; genre styles live with the music that uses them,
+and nothing album-specific lives in viper.
 
 - **Stage 18** ✅ — **IR + NSF emitter (`viper-nsf`).** Lower `Song` to a
   channel-indexed, frame-timestamped event IR (`note off vol duty retrig

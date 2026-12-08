@@ -1,230 +1,338 @@
 # viper
 
-A vim-keybound chiptune step sequencer for the terminal.
+**A chiptune tracker for your terminal, with vim keys, that makes real NES music.**
 
-```
-╔══════════════════════════════════════════════════════════════════════════════╗
-║                                                                              ║
-║    ██╗   ██╗██╗██████╗ ███████╗██████╗                                       ║
-║    ██║   ██║██║██╔══██╗██╔════╝██╔══██╗                                      ║
-║    ██║   ██║██║██████╔╝█████╗  ██████╔╝                                      ║
-║    ╚██╗ ██╔╝██║██╔═══╝ ██╔══╝  ██╔══██╗                                      ║
-║     ╚████╔╝ ██║██║     ███████╗██║  ██║                                      ║
-║      ╚═══╝  ╚═╝╚═╝     ╚══════╝╚═╝  ╚═╝                                      ║
-║           ___                                                                ║
-║      ___ /   \___       ┌───┐   ┌───┐   ┌───┐   ┌───┐   ┌───┐                ║
-║    >(o o)     ( )──────┐│   │   │   │   │   │   │   │   │   │                ║
-║      \_/ \___/ /       ││   │   │   │   │   │   │   │   │   │                ║
-║                        └┘   └───┘   └───┘   └───┘   └───┘   └───┘            ║
-║                    ── vi keybinding audio stepper ──                         ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-```
+![viper playing projects/quiet_signal.vip: the tracker grid on the left, and on the right a pixel-art viper flicking its tongue on a drum hit while three notes jump with the melody](docs/img/screenshot.png)
 
-Five-voice (two pulse, triangle, noise, DPCM) step sequencer in a
-single Rust binary, running inside your terminal, controlled entirely
-by vim-style modal keys. Write songs in a tracker grid, yank/paste
-patterns, script up drum patterns with `:gen`, save to a plain-text
-`.vip` file you can `grep` and diff — then compile it to a real NSF and
-hear it through a cycle-stepped 2A03 (see [`docs/NSF.md`](docs/NSF.md)).
+▶ **[Watch a 50-second demo with sound](https://manvsmidi.com/projects/viper/)**: the visualizers, themes, a `:gen` preview and the instrument editor, with the song playing through the emulated NES chip.
+
+viper lets you write music for the Nintendo Entertainment System's sound chip
+in a grid of notes, and you edit that grid the way you'd edit text in vim. It
+plays your song as you write it. When you're done, it can turn the song into a
+real NES music file (an NSF) that plays in any NSF player or emulator.
+
+New to trackers? A tracker is a music editor where time runs **down** the
+screen and each column is one instrument. Every row is a step, like a line in
+a drum machine. The NES has five sound channels, so viper has five columns:
+
+| column | channel  | good for                  |
+|--------|----------|---------------------------|
+| `PU1`  | pulse 1  | lead melody               |
+| `PU2`  | pulse 2  | harmony, arpeggios        |
+| `TRI`  | triangle | bass                      |
+| `NOI`  | noise    | hi-hats, snares, kicks    |
+| `DPCM` | samples  | sampled drums             |
+
+## Install
+
+You need [Rust](https://rustup.rs) 1.80 or newer. On Linux you also need the
+ALSA development headers so viper can play sound:
 
 ```sh
-viper song.vip                                   # open in the tracker
-viper check song.vip                             # parse + lowering report
-viper compile song.vip --driver tests/fixtures/driver.bin -o song.nsf
-viper render song.nsf -o mix.wav --stems stems/ --triggers drums.mid \
-             --log writes.txt --vip song.vip
-viper verify song.nsf --against fceux.log --vip song.vip  # diff vs another emulator
-viper rip song.nsf -o ripped.vip                 # read the music back out
-viper gen --style styles/neutral --seed 7 -o songs/    # compose a song
-viper dpcm encode kick.wav -o kick.dmc                  # hand-crafted drum samples
+sudo apt install libasound2-dev     # Debian / Ubuntu
+sudo dnf install alsa-lib-devel     # Fedora
 ```
 
-## Install & run
-
-Requires Rust **1.80+**. On Linux, `cpal` needs the ALSA development
-headers (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora).
+Then:
 
 ```sh
 git clone https://github.com/sadovsky/viper.git
 cd viper
-cargo run --release
+cargo run --release                 # try it out
+cargo install --path .              # or install `viper` on your PATH
 ```
 
-### Compiling to NSF needs a driver
+## Your first five minutes
 
-viper is the front end and the compiler; it deliberately does not own a 6502
-sound driver. `viper compile` links your song's data against one you supply as
-a `driver.bin` plus a `driver.sym` symbol map.
+viper starts with a demo song loaded: an Am–F–G–Am progression with a lead,
+an arpeggio, a bass line and drums.
 
-A working driver ships in this repo at `tests/fixtures/driver.bin`, so the
-`viper compile` line above runs as written. It is ABI v3: 1685 bytes, strict
-2A03 (no expansion audio), 16 rows per pattern, and it implements every effect
-the IR emits — note, off, volume, duty, instrument, retrigger, portamento,
-vibrato, arpeggio and envelope reset. That is enough for the whole toolchain,
-including `viper render` and `viper verify`.
+1. Press any key to close the splash screen.
+2. Press <kbd>space</kbd> to play. Press it again to stop.
+3. Move around with the arrow keys, or `h` `j` `k` `l` (left, down, up, right).
+4. Press `i` to start entering notes. The bottom row of your keyboard is now a
+   piano. Press <kbd>Esc</kbd> to go back to moving around.
 
-viper links against ABI v1 through v3, picking the header layout from the
-driver's own declared version, so an older driver keeps working. A second
-fixture, `driver-fceux.bin`, is the exact v1 build that FCEUX played when the
-comparison log in `tests/golden/` was captured; it is pinned there so that
-receipt stays evidence about the driver it actually ran.
+   ```
+    z  s  x  d  c  v  g  b  h  n  j  m  ,  l  .  ;  /
+    C  C# D  D# E  F  F# G  G# A  A# B  C  C# D  D# E
+   ```
 
-Its source, and the ABI it implements, live in
-[nintendo-metal](https://github.com/sadovsky/nintendo-metal) under `driver/`.
-Point `--driver` at your own build once you want to change the driver itself;
-a song's `@driver` directive can name one so you never have to pass the flag.
+5. Made a mess? `u` undoes, `Ctrl-r` redoes.
+6. Type `:viz` and press Enter to open the visualizer.
+7. Save with `:w mysong.vip`. Quit with `:q`.
 
-Viper boots with a demo song loaded — an Am–F–G–Am (i–VI–VII–i)
-progression with a lead pulse, an arpeggiated pulse, a triangle bass,
-and kick/snare/hat on the noise channel. Press any key to dismiss the
-splash, then <kbd>space</kbd> to play.
+Press `?` (or `F1`) at any time for the built-in help screen.
 
-## The 30-second tour
+Then try the song in the screenshot above:
 
-| action                              | keys                                |
-|-------------------------------------|-------------------------------------|
-| move                                | `h j k l` or arrows (`4j` = down 4) |
-| jump by bar / phrase / column       | `w b`, `{ }`, `0 $ g G`             |
-| insert a note                       | `i`, then bottom keyboard row       |
-| delete a row / bar / phrase         | `dd`, `dab`, `dip`                  |
-| delete a channel column             | `div`                               |
-| yank / paste                        | `y{...}`, `p` or `P`                |
-| visual block selection              | `v`, then move, then `d` / `y` / `x`|
-| repeat last destructive action      | `.`                                 |
-| undo / redo                         | `u` / `Ctrl-r`                      |
-| play / stop                         | `space` or `:play` / `:stop`        |
-| live keyboard monitor / record arm  | `K`, `R`                            |
-| mute channel / launch scene         | `M`, digit key in Live mode         |
-| record / replay macro               | `q<letter>` ... `q`, `@<letter>`    |
-| toggle visualizer                   | `:viz` (bars/scope/grid/orbit/sprites) |
-| preview a command before running it | type `:gen …` or `:transpose …`     |
-| compare two phrases                 | `:diff 03`, `:diff off`             |
-| phrase context above and below      | automatic; `:set scroll=smooth`     |
-| save / load `.vip`                  | `:w path`, `:e path`                |
-| edit instrument                     | `F2` or `:inst`                     |
-| help screen                         | `?` or `F1`                         |
-| quit                                | `ZZ`, `Ctrl-q`, or `:q`             |
-
-Insert mode uses the bottom keyboard row as a chromatic piano:
-
-```
- z  s  x  d  c  v  g  b  h  n  j  m  ,  l  .  ;  /
- C  C# D  D# E  F  F# G  G# A  A# B  C  C# D  D# E
+```sh
+viper projects/quiet_signal.vip     # then type :viz sprites and press space
 ```
 
-The full binding reference lives in [`docs/STAGES.md`](docs/STAGES.md).
+More songs to open live in [`projects/`](projects/).
 
-## Pattern generators
+## Editing like vim
 
-Viper ships with a small library of algorithmic pattern generators
-you can invoke from command mode. They're deterministic (same seed =
-same song), composable, and fast enough to run on every keypress.
+If you know vim, most of what your fingers already do works. Counts, operators
+and text objects all apply to the note grid, where a *bar* and a *phrase* play
+the role of words and paragraphs:
+
+| what                                | keys                                  |
+|-------------------------------------|---------------------------------------|
+| move (with counts: `4j` = down 4)   | `h j k l` or arrows                   |
+| next / previous bar                 | `w` / `b`                             |
+| next / previous phrase              | `}` / `{`                             |
+| first / last channel                | `0` / `$`                             |
+| top / bottom of the phrase          | `g` / `G`                             |
+| delete a row / bar / phrase         | `dd` / `dab` / `dip`                  |
+| delete a whole channel column       | `div`                                 |
+| change (delete, then insert)        | `cc` / `cab` / `cip` / `civ`          |
+| replace one note                    | `r` then a piano key                  |
+| yank and paste                      | `y{motion}`, then `p` or `P`          |
+| visual block / visual rows          | `v` / `V`, move, then `d` `y` `c` `x` |
+| repeat the last edit                | `.`                                   |
+| undo / redo                         | `u` / `Ctrl-r`                        |
+| record / replay a macro             | `q<letter>` … `q`, then `@<letter>`   |
+| save / open                         | `:w path` / `:e path`                 |
+| quit                                | `:q`, `ZZ` or `Ctrl-q`                |
+
+A few things vim doesn't have:
+
+| what                                | keys                                  |
+|-------------------------------------|---------------------------------------|
+| play / stop                         | <kbd>space</kbd>                      |
+| edit the current instrument         | `F2` or `:inst`                       |
+| previous / next instrument          | `[` / `]`                             |
+| compare two phrases                 | `:diff 03`, then `:diff off`          |
+| switch visualizer                   | `:viz bars` (or `scope`, `grid`, `orbit`, `sprites`) |
+| change colour theme                 | `:set theme=nes` / `:set theme=phosphor` |
+
+Commands that change a lot at once, like `:gen` and `:transpose`, show a
+preview on the grid while you type them, so you can see the result before
+pressing Enter.
+
+The full key reference is in [`docs/STAGES.md`](docs/STAGES.md).
+
+`F2` opens the instrument editor, which draws the envelope and the waveform as
+you change them:
+
+![The instrument editor: attack, decay, sustain, release, duty and volume on the left, with the envelope and a 25% pulse wave drawn on the right](docs/img/instrument-editor.png)
+
+## Let viper write some of it
+
+Stuck? viper has pattern generators you run from the `:` prompt. They're
+deterministic: the same command and seed always give the same result.
 
 ```
-:gen four                          # four-on-the-floor drums on NOI
-:gen euclid pu1 5 16               # 5-hits-in-16 Euclidean rhythm on PU1
-:gen euclid noi 7 16 offset=2      # rotated Euclidean on NOI
-:gen scale pu2 A minor density=0.4 # random notes in A minor, 40% hit rate
-:gen chord_prog i iv V i key=Am    # voiced progression: PU1 / PU2 / TRI + hats
-:gen chord_prog doowop key=C       # bundled presets: 12bar doowop canon andalusian …
+:gen four                          # four-on-the-floor drums
+:gen euclid noi 5 16               # 5 hits spread evenly over 16 steps
+:gen chord_prog i iv V i key=Am    # a chord progression across PU1 / PU2 / TRI
+:gen chord_prog doowop key=C       # presets: 12bar, doowop, canon, andalusian …
 :gen bassline Am Dm E Am style=walking
-:gen arp Cmaj7 updown 16 rate=2    # arpeggiator on PU2
-:gen drums breakbeat fills=2       # kick/snare on DPCM, hats on NOI
-:gen lsystem axiom=A rules=A=ABA,B=.A. iterations=4 map=A=C4,B=G3,.=-
-:gen cellular rule=30              # Wolfram meets Squarepusher
-:gen style styles/neutral 7        # a whole song from a style directory
+:gen arp Cmaj7 updown 16 rate=2    # arpeggiator
+:gen drums breakbeat fills=2
+:gen cellular rule=30              # cellular automaton rhythms
 ```
 
-Markov chains over a corpus and LLM prompting are still on the list —
-see [`docs/GENERATION.md`](docs/GENERATION.md) for the full design.
+While you type a `:gen` command, the grid shows what it would write, marked
+with a dot, before you press Enter. Here `:gen arp Cmaj7 updown 16 rate=2` is
+previewing on PU2:
 
-## Live performance
+![A :gen arp command half-typed at the bottom of the screen, with its notes shown as dotted ghost cells in the PU2 column](docs/img/gen-preview.png)
 
-Beyond the grid editor, viper is playable as an instrument:
+viper can also write a whole song. `viper gen` composes one from a *style*,
+a small text file describing keys, tempos, chord progressions, song forms and
+how busy each part should be:
 
-- `K` drops you into **Live mode** — the piano row triggers notes in
-  realtime on the current channel without writing to the pattern.
-- `R` arms the cursor channel for **overdub recording**; live-mode
-  notes snap to the nearest 16th under the playhead while the transport
-  rolls.
-- Digits `1`–`9` in Live mode launch **scenes** (phrases bound via
-  `:scene N save`) at the next bar boundary — Ableton-style continuity.
-- `M` mutes the current channel; muted voices drop cleanly within one
-  audio buffer and re-enter on the next note.
-- `q<letter>` records a **performance macro** (scene launches, mutes,
-  transposition, play/stop). `@<letter>` replays. Scene launches inside
-  macros still respect the bar-boundary queue.
-
-## Visualizer & sprites
-
-Toggle the viz pane with `:viz`. Six renderers, all using half-blocks
-and 24-bit color for 2× vertical terminal resolution:
-
-- **bars** — per-voice envelope levels
-- **scope** — synthesized waveform, tinted by loudest voice
-- **grid** — 4×4 step grid with a pulsing playhead
-- **orbit** — per-voice bodies orbiting a shared ring, pitch → angle
-- **sprites** — load 4-color sprite sheets and animate them
-- **sheet** — a tile atlas of one sheet, with indices, for finding a tile
-
-### Sprites out of a NES ROM
-
-A sheet can come from a game rather than a PNG:
-
-```
-:sprite load ~/roms/megaman3.nes bank=4   # 256 tiles from one pattern table
-:sprite show megaman3                     # the atlas — see what you have
-:sprite page +1                           # page through it
-:sprite place megaman3 0x2A 12 8          # place the tile you found
+```sh
+viper gen --style styles/neutral --seed 1 -o songs/
 ```
 
-This needs no emulation and loses nothing. NES character data is 2bpp
-planar — sixteen bytes per 8×8 tile, one bitplane for each bit of a 0–3
-index — which is *exactly* what a viper sprite sheet already is, so the
-graphics arrive as the artist drew them rather than quantized down to
-four colours the way a PNG has to be.
+`projects/quiet_signal.vip`, the song in the screenshot at the top, is exactly
+that: seed 1 of the bundled `neutral` style, with nothing changed but the
+visualizer added. Every seed gives a different song, and the same seed always
+gives the same one. [`docs/GENERATION.md`](docs/GENERATION.md) covers every
+generator and how to write your own style.
 
-What it cannot do is invent colour: which palette a tile is drawn with is
-chosen by the game's code, per frame, per attribute block. Sheets load with
-a legible grey ramp; `:sprite repalette` sets a real one.
+## Visualizers
 
-About half the library keeps nothing in the file: Metroid, Zelda, Contra,
-Final Fantasy and the rest hold their tiles compressed or generated, and
-write them into 8 KB of CHR-RAM as they boot. For those viper boots the
-cartridge and reads the RAM afterwards — mappers 0, 1, 2, 3 and 7, which
-covers most of the library. `frames=N` says how long to let it run; the
-default is five seconds, and a game with a long licence screen may want
-more.
+Type `:viz` to open a visualizer pane beside the grid, and `:viz <name>` to
+pick one. They draw with half-block characters in 24-bit colour, so a
+terminal cell holds two pixels, and they move with the music as it plays.
 
-There is no picture and no sound in that path, because neither is needed
-to answer "what tiles did this game upload?". What is needed is bank
-switching, a real NMI, and the PPU's address and data ports — tiles arrive
-through `$2006`/`$2007` like everything else the PPU is told.
+![Four visualizer panes playing the same song: sprites, bars, orbit and scope](docs/img/visualizers.png)
 
-Sprites can be bound to any audio-reactive source. The binding language
-is a small expression DSL — operators, parentheses, a handful of
-functions, and sources like `pu1.env`, `noi.gate`, `tri.age` (seconds
-since last note-on), `master.rms`, `beat`, `time`:
+| `:viz …`   | what it shows                                                       |
+|------------|---------------------------------------------------------------------|
+| `bars`     | how loud each channel is right now                                  |
+| `orbit`    | one body per channel on a ring: pitch sets the angle, volume the size |
+| `scope`    | the waveform, coloured by whichever channel is loudest              |
+| `grid`     | the current bar as a 4×4 grid with a pulsing playhead               |
+| `sprites`  | your own pixel art, animated by the music (below)                   |
+| `register` | what you last yanked, ready to paste                                |
+
+### Sprites that dance
+
+The `sprites` view draws NES-style sprite sheets (up to three colours plus
+transparent) and lets you tie any property of a sprite to the music with a
+small expression language. This is the whole of the animation in
+`projects/quiet_signal.vip`, saved in the song file itself:
 
 ```
-:sprite load ~/mario.png 16x16 q
-:sprite place mario 0 10 10
-:bind mario y = sin(time * 4) * 6                    # bob on sine
-:bind mario scale = pu1.env * 1.5 + 1                # pulse with PU1
-:bind mario flipx = tri.gate                         # turn on TRI notes
-:bind mario frame = clamp(floor(noi.age * 16), 0, 3) # 4-frame hit anim
+@sprite load sprites/viper.png 16x16
+@sprite place viper 0 8 40        # the snake: sheet, tile, x, y
+@sprite place viper 3 0 18        # three notes, one per channel
+@sprite place viper 3 16 18
+@sprite place viper 3 32 18
+@bind viper.0 scale = 2
+@bind viper.0 frame = 2 - clamp(floor(noi.age * 10), 0, 2)   # tongue out on a noise hit
+@bind viper.0 flipx = bar % 2                                # turn around every bar
+@bind viper.1 y     = -pu1.env * 14                          # jump when PU1 plays
+@bind viper.1 hue   = pu1.pitch % 360                        # colour follows pitch
 ```
 
-A bare `<sheet>` address targets every placement of that sheet. Use
-`<sheet>.N` for the Nth placement or `<sheet>.*` to be explicit.
+Every line is also a command you can type with a `:` in front, so you can
+build a scene live and then save it with the song. You can bind `x`, `y`,
+`scale`, `rotate`, `flipx`, `flipy`, `frame`, `visible`, `hue`, `saturation`,
+`value` and `palette` to sources including:
 
-Sheets are strict NES-style (≤3 opaque colors + transparent); append
-`q` on load to auto-quantize richer PNGs to their top 3 colors.
+- per channel (`pu1`, `pu2`, `tri`, `noi`, `dpcm`): `.env` (loudness),
+  `.pitch`, `.gate` (1 while a note is held), `.vel`, and `.age` (seconds
+  since the last note)
+- the song: `beat`, `bar`, `step`, `phrase`, `bpm`, `time`, `rms`
 
-## The `.vip` file format
+using `+ - * / %`, parentheses, and `sin`, `cos`, `abs`, `floor`, `min`,
+`max` and `clamp`.
 
-Songs save as plain text. Human-writable, LLM-friendly, round-trip
-lossless:
+Sprite sheets can also come straight out of a NES ROM you own:
+`:sprite load game.nes` reads the cartridge's graphics, `:sprite show game`
+lets you browse the tiles, and `:sprite place` puts one on screen. Games that
+build their graphics at run time are booted briefly so viper can read them
+from video memory.
+
+### Themes
+
+`:set theme=phosphor` swaps the default `nes` colours for an amber CRT look
+with faint scanlines:
+
+![The tracker in the phosphor theme: amber text on dark brown with scanlines, beside the bars visualizer](docs/img/theme-phosphor.png)
+
+## Play it live
+
+viper is also an instrument:
+
+- `K` turns on **live mode**: the piano keys play notes in real time without
+  writing them down.
+- `R` **records** what you play into the current channel while the song runs,
+  snapped to the nearest step.
+- `M` **mutes** the current channel.
+- Save a phrase as a scene with `:scene 1 save`, then press `1`–`9` in live
+  mode to **launch scenes**. They switch on the next bar, so it stays in time.
+- `q` / `@` macros record performances too: scene launches, mutes and
+  transposes.
+
+## Turn it into a real NES file
+
+```sh
+viper compile mysong.vip --driver tests/fixtures/driver.bin -o mysong.nsf
+```
+
+That gives you an `.nsf` you can play in any NSF player or NES emulator.
+Inside viper, `:engine apu` plays your song through an emulated NES sound chip
+instead of viper's own synth, so you hear exactly what the NSF will sound
+like.
+
+An NSF needs a small 6502 program, the *sound driver*, to play the notes.
+viper's driver is about 1,000 lines of 6502 assembly in
+[`driver/`](driver/), with every effect viper can write in 1.7 KB. A built copy
+ships in `tests/fixtures/driver.bin`, so you don't need a 6502 assembler unless
+you want to change it; `make -C driver` rebuilds it byte for byte. You can also
+bring your own: [`driver/ABI.md`](driver/ABI.md) is the contract.
+
+Other things you can do with a song or NSF:
+
+```sh
+viper check song.vip                         # look for problems without opening the editor
+viper render song.nsf -o mix.wav --stems stems/   # export audio, one file per channel
+viper rip song.nsf -o ripped.vip             # turn an NSF back into an editable song
+viper import song.mid --map map.vmap -o song.vip  # start from a MIDI file
+viper dpcm encode kick.wav -o kick.dmc       # make your own drum samples
+```
+
+Run `viper --help` for every command and flag.
+
+## Made with viper
+
+The albums below were written or arranged in viper, compiled to NSF with the
+bundled driver, and rendered through viper's emulated sound chip. Nothing was
+added after the chip: no extra synths, no effects, just a volume adjustment.
+
+| release | what it is |
+|---|---|
+| [What a Horrible Night to Have a Curse](https://manvsmidi.com/projects/bdm-covers/) | Fourteen Black Dahlia Murder covers. Melodic death metal on five channels, including tempo changes, 3/2 and 6/4 sections, and triplets against straight sixteenths. Also a playable NES cartridge with every track and the cover art. |
+| [Operation Ivysaur / Eevee / IV](https://manvsmidi.com/projects/op-ivy-covers/) | Eighteen Operation Ivy covers in three six-track albums. Ska-punk, with the triangle doing its best to keep up with the bass player. |
+| [MAGIC BYTES](https://manvsmidi.com/projects/magic-bytes/) | A four-track synthwave EP, written as a Python script that outputs `.vip` files. It ships as one 53 KB file that is a NES cartridge, a PDF and a shell script at the same time. |
+| [One Song, Six Chips](https://manvsmidi.com/projects/viper-chips/) | Three original songs compiled for six different sound chips and played side by side. See [below](#beyond-the-nes). |
+
+### How the covers are made
+
+A cover starts as a MIDI file (usually a guitar tab export) and a short map
+file that says how the band fits on the chip:
+
+```
+@song     title="..." bpm=auto
+@track    midi="Lead"   ch=PU1 instr=00 flatten=top                 # lead guitar on pulse 1
+@track    midi="Rhythm" ch=PU2 instr=01 flatten=root octave=-1      # rhythm guitar's root on pulse 2
+@track    midi="Bass"   ch=TRI instr=02                             # bass on the triangle
+@track    midi="Drums"  drums=1
+@drum     36 dpcm=0                  # kick drum → a DPCM sample
+@drum     42,51 noi=C-6/03           # hi-hat and ride → the noise channel
+@priority dpcm=38,36  noi=49,42      # who wins when two drums land on one step
+```
+
+`viper import song.mid --map song.vmap -o song.vip` turns that into an
+ordinary song file you can open, fix by hand, and compile. The importer
+handles the hard parts of real music: chords squeezed onto one channel
+(`flatten=top` keeps the highest note, `flatten=root` the lowest), two
+guitars that share a chord, triplets and 32nd notes (`grid=48` or `grid=96`),
+tempo changes, and dynamics carried into the volume column. The full map
+format is in [`docs/FORMAT.md`](docs/FORMAT.md#viper-import-map-files).
+
+## Beyond the NES
+
+viper's songs are written for the NES's 2A03 chip, but the format and the
+renderer don't stop there.
+
+**Konami's VRC6.** Some Japanese NES cartridges carried an extra sound chip,
+the VRC6, which adds two more pulse channels and a sawtooth. `viper render`
+and `viper verify` emulate it, so any VRC6 NSF renders to a mix, one audio
+file per channel and a register log. Writing *new* VRC6 songs needs a driver
+that plays the extra channels; the bundled one is strict 2A03.
+
+**Six chips, one song.** [viper-chips](https://github.com/sadovsky/viper-chips)
+is a companion project that compiles one `.vip` file for six sound chips and
+plays them side by side in the browser, with an oscilloscope on every channel
+([try it](https://manvsmidi.com/play/viper-chips/)). The NES column is a real
+NSF; the other five each have to rework the song to fit:
+
+| chip | machine | what had to change |
+|---|---|---|
+| 2A03 | NES | Nothing. It's what viper writes for. |
+| SID 6581 | Commodore 64 | Five parts on three voices: the hats borrow the harmony's voice, the kick and snare borrow the bass's. In return the lead gets a sweeping pulse width and the bass goes through the analog filter. |
+| YM2612 | Sega Mega Drive | Six channels and no square waves, so every part is rebuilt as an FM instrument, and the drums become 8-bit samples. |
+| DMG | Game Boy | The bass moves to the wave channel, with its waveform rewritten for every note. |
+| POKEY | Atari 800 | Pitch comes from dividing a clock by an 8-bit number, so some notes land out of tune and gentle vibrato disappears. |
+| Paula | Amiga | No synthesis at all: the compiler builds each instrument as a sample first, then plays it on four channels. |
+
+Each chip reports what it had to give up, in numbers from the song that's
+playing: how many hats the SID dropped, how many POKEY notes are more than
+10 cents out of tune.
+
+## Song files
+
+Songs are plain text, so you can read them, diff them, keep them in git, or
+write one by hand:
 
 ```
 # viper song file
@@ -235,112 +343,58 @@ lossless:
   00       A-5:00:0F  A-3:01:0F  A-2:02:0F  C-4:03:0F
   01       ---        E-4:01:0F  ---        ---
   02       C-5:00:0F  A-4:01:0F  A-2:02:0F  C-3:03:0F
-  ...
 
 @instr 00  attack=2  decay=80  sustain=0.60  release=150  duty=0.50  vol=0.70
 ```
 
-Full grammar lives in [`docs/FORMAT.md`](docs/FORMAT.md). Validate a
-file without opening the TUI by writing the parser test yourself —
-`viper check path.vip` does the same from the shell.
+Each cell is `note:instrument:volume`, and `---` means nothing plays. The full
+format is in [`docs/FORMAT.md`](docs/FORMAT.md).
 
-## Why?
+## Going deeper
 
-Because modal editing is the right answer for pattern data. Because
-chiptunes sound great and a terminal is a perfectly good place to make
-them. Because `h j k l` in a tracker grid feels correct in a way that
-mouse-driven DAWs never quite do.
+These are all optional, and covered in more detail in the docs.
 
-## Status
+**Sprites.** The `sprites` visualizer animates 4-colour sprite sheets in time
+with the music. Load a PNG, or pull the graphics straight out of a NES ROM you
+own:
 
-**Stages 1–34 are shipped.** The tracker, the NSF pipeline and the generation
-layer are all complete against the roadmap in
-[`docs/STAGES.md`](docs/STAGES.md).
-
-**Editing.** A 16-step × 5-channel grid with vim motions, operators, text
-objects, visual block selection, counts, undo/redo and `.` repeat; hold cells
-(`===`) that sustain a note across rows; an instrument editor drawing its own
-ADSR envelope and waveform; plain-text `.vip` files that round-trip losslessly.
-
-**Playing.** Sample-accurate ADSR synthesis through `cpal`, or the real thing:
-`:engine apu` compiles the song and plays it through an emulated 2A03. Live
-keyboard mode, overdub recording, scene launching on bar boundaries, mutes and
-performance macros.
-
-**Arranging.** Phrases into chains into an arrangement, with per-channel
-polymeter (`:len`) and swing (`:groove`), or a flat `:order` list.
-
-**Seeing.** A visualizer pane with five renderers, 4-colour PNG sprite sheets,
-and a small expression language binding sprite position, scale, rotation,
-palette and frame to any audio source. Ghost previews of `:gen` and
-`:transpose` before they commit, and `:diff` between two phrases.
-
-**Shipping.** `viper compile` to NSF or NSFe, including multi-song album
-bundles; `viper render` for deterministic mixes, per-channel stems, trigger
-MIDI and a register-write log; `viper verify` to diff that log against another
-emulator (the bundled stress song matches FCEUX frame for frame); `viper dpcm`
-to encode DPCM samples with a trellis encoder that returns the DAC to its start
-level; `viper import` to turn a MIDI file into a `.vip`; and `viper gen` to
-compose whole songs from a style directory.
-
-**Rendering VRC6.** `viper render` and `viper verify` drive a real VRC6 core —
-two pulses and the sawtooth — so any existing VRC6 NSF renders deterministically
-to a mix, per-channel stems and a register log. The header can no longer claim a
-chip the driver does not drive. *Authoring* for VRC6 is a separate job: the
-channel count is baked into the wire format, so it needs a driver that
-implements the extra channels.
-
-**Ripping.** `viper rip song.nsf -o song.vip` reads music back out of a
-compiled NSF — or out of any `frame addr value` register dump another
-emulator produced, which is how game music gets in without emulating the
-game. It runs the file, folds the register traffic into per-frame channel
-state, recovers the row grid by simulating the driver's fixed-point row
-clock at candidate tempos, and writes notes, volumes, holds, phrases and an
-order list. Ripping the bundled stress song recovers its tempo, its 48 rows
-and its 3 phrases exactly.
-
-Instruments come back too, read off the envelopes the notes played rather
-than guessed: the stress song's lead is written `s=0.90 r=60 duty=0.25
-vol=0.70` and rips as `s=0.909 r=67 duty=0.250 vol=0.733`, from the register
-log alone.
-
-Effect columns come back too. Vibrato, portamento and arpeggio all recover
-their parameters exactly, and a portamento target is found even though
-sliding never retriggers the channel — the case a ripper that followed
-key-ons alone would lose outright.
-
-An NSF records none of this, so all of it is inferred, and the report says
-which numbers were read and which were guessed — including when two tempos
-fit the evidence equally well. DPCM sample data is not extracted yet, so a
-ripped drum track plays the built-in bank.
-
-### Ripping from a cartridge
-
-`viper rip` also takes a game. There is no second transcriber: viper boots
-the cartridge, listens to what it writes to the sound chip, and feeds that
-register log into the same path it already used for a dump from another
-emulator.
-
-```sh
-viper rip game.nes --frames 900 --press start@120 -o song.vip
+```
+:sprite load ~/roms/game.nes              # load a game's tiles
+:sprite show game                         # browse them
+:sprite place game 0x2A 12 8              # put tile 0x2A on screen
+:bind game scale = pu1.env * 1.5 + 1      # make it pulse with PU1
+:bind game y = sin(time * 4) * 6          # bob up and down
 ```
 
-Games do not play until something asks them to, so `--press` works the
-title screen; without it you get whatever the attract mode plays. Tempo
-detection has a harder time here than on a viper song: a game's driver
-holds notes across many rows, so the onsets alone read as a slower piece
-than it is, and the report says which faster grid to try.
+**Ripping.** `viper rip` reads the music back out of an NSF, out of a register
+log from another emulator, or out of a game cartridge it boots itself
+(`viper rip game.nes --frames 900 --press start@120 -o song.vip`). It recovers
+notes, tempo, phrases, instruments and effects, and tells you which values it
+read directly and which it had to guess. It's meant for study and
+preservation; what you do with a transcription of someone else's music is up
+to you.
 
-What comes out is a transcription of someone else's composition. The tool
-is for study, analysis and preservation — the same thing an NSF ripper has
-always been — and what you do with the result is your call, not viper's.
+**Checking against other emulators.** `viper render --log` writes every write
+to the sound chip, and `viper verify` compares that log with one from another
+emulator such as FCEUX. The bundled stress song matches FCEUX frame for frame.
+
+**Arranging.** Phrases chain into an arrangement, with per-channel lengths for
+polyrhythms (`:len`) and swing (`:groove`).
+
+## Docs
+
+- [`docs/STAGES.md`](docs/STAGES.md): every key and command
+- [`docs/FORMAT.md`](docs/FORMAT.md): the `.vip` song format
+- [`docs/GENERATION.md`](docs/GENERATION.md): generators and styles
+- [`docs/NSF.md`](docs/NSF.md): the NSF compiler and the emulated sound chip
+- [`driver/`](driver/): the 6502 sound driver and its [ABI](driver/ABI.md)
+- [`docs/DESIGN.md`](docs/DESIGN.md): why viper is built the way it is
 
 ## Contributing
 
-Issues and pull requests welcome. Keep changes scoped to a single
-stage if possible; lean toward `cargo test` coverage for anything in
-the audio engine or `.vip` parser.
+Issues and pull requests are welcome. Please add `cargo test` coverage for
+changes to the audio engine or the `.vip` parser.
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).
