@@ -5,6 +5,15 @@ edition = "2021"
 description = "A vim-keybound chiptune step sequencer for the terminal"
 license = "MIT"
 
+[features]
+# The windowed app: `cargo run --release --features gui --bin viper-gui`.
+gui = ["dep:eframe", "dep:rfd"]
+
+[[bin]]
+name = "viper-gui"
+path = "src/bin/viper-gui.rs"
+required-features = ["gui"]
+
 [workspace]
 members = ["crates/*"]
 
@@ -17,3 +26,5 @@ cpal = "0.15"
 ringbuf = "0.4"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+eframe = { version = "0.38", optional = true }
+rfd = { version = "0.18", optional = true }

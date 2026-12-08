@@ -42,6 +42,24 @@ cargo run --release                 # try it out
 cargo install --path .              # or install `viper` on your PATH
 ```
 
+### The windowed app
+
+viper also comes as a desktop app for Windows, macOS and Linux. It is the same
+editor with the same keys, plus a menu bar, mouse clicks, the scroll wheel,
+native open and save dialogs, and drag and drop: drop a `.vip` to open it, or
+a PNG or `.nes` to load its sprites. It needs Rust 1.95 or newer:
+
+```sh
+cargo run --release --features gui --bin viper-gui
+cargo run --release --features gui --bin viper-gui -- projects/quiet_signal.vip
+```
+
+![The windowed app: a File, Edit, Play, View and Help menu bar above the same tracker grid and sprite visualizer](docs/img/gui.png)
+
+The file shortcuts are the usual ones: Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S
+(⌘ on a Mac). Ctrl+plus and Ctrl+minus, or Ctrl and the scroll wheel, change
+the text size. Everything else is the keyboard you'd use in the terminal.
+
 ## Your first five minutes
 
 viper starts with a demo song loaded: an Am–F–G–Am progression with a lead,
