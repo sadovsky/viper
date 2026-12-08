@@ -6,7 +6,7 @@
 //! events into the driver's bytecode and lay out the NSF image.
 //!
 //! viper does not own the driver. [`Driver::load`] reads a position-fixed
-//! binary plus its ld65 symbol map (ABI v1-v3, see nintendo-metal/driver/ABI.md)
+//! binary plus its ld65 symbol map (ABI v1-v3, see driver/ABI.md)
 //! and the emitter appends song data at `song_table`.
 
 // Three lints turned off deliberately, with reasons, rather than worked
